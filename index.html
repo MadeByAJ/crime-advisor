@@ -149,7 +149,7 @@ footer{font-size:14px;color:var(--muted);display:grid;gap:6px}
     <div class="eyebrow">Torn userscript &middot; Tampermonkey &middot; Torn PDA</div>
     <h1>Crime Advisor</h1>
     <p class="lede">Every option on Torn's Crimes pages, graded against your own average $/nerve. Worked out from your own crime logs, in your browser.</p>
-    <div class="meta"><span>v2.6.0</span><span>Read-only</span><span>Your data stays in your browser</span></div>
+    <div class="meta"><span>v2.7.0</span><span>Read-only</span><span>Your data stays in your browser</span></div>
     <p class="forum"><a href="https://www.torn.com/forums.php#/p=threads&amp;f=67&amp;t=16612693&amp;b=0&amp;a=0" target="_blank" rel="noopener"><b>Finding it useful? Like the thread on Torn's forums</b><span>A like or a comment keeps it in view for other players &#8599;</span></a></p>
   </header>
 
@@ -226,6 +226,7 @@ footer{font-size:14px;color:var(--muted);display:grid;gap:6px}
         <tr><th scope="row">Community numbers (2.2)</th><td>Opt in to see what players at your skill earn per option. Off by default; see <a href="#community">how it works</a>.</td></tr>
         <tr><th scope="row">Options you haven't tried (2.2.20)</th><td>Get a starting estimate from Emforus's Crime Profitability Index (marked ~), so they can be graded and show up in Best crimes. Your own tries take over as they add up. A newly unlocked option is marked <b>Just unlocked</b>.</td></tr>
         <tr><th scope="row">Arson recipe check (2.4)</th><td>Each arson card's <b>More</b> shows how your jobs went against the community recipe: followed, more or less fuel, fewer stokes, or dampened, and how many failed. A warning shows when the recipe keeps failing for you or another way pays more. The Ledger's "optional" stokes now say <b>don't skip it</b> (skipping one failed about 1 in 5), and a low damage target gets a slow fuel like Diesel.</td></tr>
+        <tr><th scope="row">Where a fire ends (2.7)</th><td>With the same fuel, a job's fire burns the same way each time, and everyone gets the same jobs each day. The fire timer now keeps each fire it watches, and where your own fires of a job (or, with community numbers on, today's or the community's) all ended in the same place, it says so from the start: <b>Ends ~28%</b> in green when that's on target, <b>Stoke now</b> while the fire is fresh when they all fell short unstoked, <b>Ends ~93%</b> when they all went over. Sharing your fires is part of community numbers (players who joined before are asked once, and there's a switch). Jobs whose names have a %, ! or ? are now shared too.</td></tr>
         <tr><th scope="row">Fire timer (2.6)</th><td>While a job burns, a timer rises out of its grade: seconds since you lit it, its damage, and what it needs now. It counts down to a recipe's timed stoke, turns red with <b>Stoke now</b> as soon as the fire slows well short of its target, and green with <b>On target</b> when it settles where it should. When Torn's button reads Dampen the fire is hot, so it says no stoke. It only reads the page: your own click on Stoke is noticed, never made for you.</td></tr>
         <tr><th scope="row">Arson (2.5)</th><td>Accidental and insurance jobs keep the recipe's Flamethrower: it doesn't fail them, the fuel's suspicion does (2.3 and 2.4 swapped in a Lighter). A damage target shows as the target alone; follow the recipe and let it burn. The update notice has an &#x2715; to put it away until the next version.</td></tr>
         <tr><th scope="row">Disposal and Arson (2.2.27)</th><td>Disposal rings the method with the best expected $/nerve: the Crime Profitability Index's figure until your own record takes over. A &#9733; marks where the job's one-time unique is. Arson recipes are numbered steps, fitted to the job and to your skill (the Flamethrower only from 80).</td></tr>
@@ -252,11 +253,11 @@ footer{font-size:14px;color:var(--muted);display:grid;gap:6px}
         <p>Tampermonkey opens its install page: press <b>Install</b>. Installed this way it keeps itself up to date.</p>
         <p class="note">If the button only shows the code, copy it from the box below instead: in Tampermonkey choose <b>Create a new script</b>, select everything in the editor, paste over it, and save with <kbd>Ctrl</kbd>+<kbd>S</kbd>.</p>
         <div class="script">
-          <div class="script-bar"><span>crime-advisor.user.js &middot; 3551 lines</span><span id="copy-note" aria-live="polite"></span><button class="btn" id="copy" type="button">Copy script</button></div>
+          <div class="script-bar"><span>crime-advisor.user.js &middot; 3762 lines</span><span id="copy-note" aria-live="polite"></span><button class="btn" id="copy" type="button">Copy script</button></div>
           <textarea id="src" readonly spellcheck="false" aria-label="Crime Advisor script">// ==UserScript==
 // @name         Crime Advisor ($/nerve)
 // @namespace    ajthesecond.crime-advisor
-// @version      2.6.0
+// @version      2.7.0
 // @description  Grades every option on Torn's crime pages by your own $/nerve (S/A/B/C), with a card per option (odds, top items, arson recipes, disposal method) and your best crimes. Private by default: your data stays in your browser.
 // @author       AJTheSecond [3395781]
 // @homepageURL  https://tornbrain.com/
@@ -508,7 +509,8 @@ const CA = (() =&gt; {
     const cost = needed.filter(x =&gt; !TOOLS.has(x[0])).reduce((s, [i, q]) =&gt; s + (priceByName[refName(i)] || 0) * q, 0);
     const lo = r.payoutMin || 0, hi = r.payoutMax || 0;
     return { steps, min: lo, max: hi, nerve, cost: Math.round(cost), per_nerve: hi ? Math.round(((lo + hi) / 2 - cost) / nerve) : null,
-             stoke_time: stoke.length ? a.stokeTime || null : null };  // ("early", "late", "24s", "98%": the fire timer's)
+             stoke_time: stoke.length ? a.stokeTime || null : null,  // ("early", "late", "24s", "98%": the fire timer's)
+             fuel: fireSig(Object.fromEntries(place.map(([i, q]) =&gt; [refName(i), q]))) || null };  // (its guess at what you placed)
   }
 
   function recipe(j, names) {
@@ -888,8 +890,14 @@ const CA = (() =&gt; {
       k.few = k.nerve &lt; MIN_NERVE || k.count &lt; 2;
     }
     const total = finish(Object.values(crimes).reduce((t, c) =&gt; { for (const f of ["attempts", "nerve", "success", "fail", "crit", "money", "itemValue", "itemCost", "uniques", "uniqueNerve", "uniqueNet"]) t[f] += c[f]; return t; }, blank()));
+    // Arson jobs lit in the last 45 days, for the fire timer's record of your fires: when the logs say each was lit,
+    // what it was given and when it was stoked (2.7.0)
+    const lit = allJobs.filter(j =&gt; j.lit &amp;&amp; j.ignited &gt;= now - FIRE_LOG_DAYS * DAY).map(j =&gt; {
+      const fuelBy = Object.fromEntries(Object.entries(j.place).map(([i, n]) =&gt; [names[i] || `item ${i}`, n]));
+      return { job: j.job, ignited: j.ignited, state: j.state, fuel: fireSig(fuelBy), fuelBy, stokes: j.stokeTs };
+    });
     return { total, crimes: Object.values(byCrime).sort((a, b) =&gt; b.nerve - a.nerve), kinds: out, events: events.length,
-             skill: Object.fromEntries(Object.entries(skills).map(([k, [, s]]) =&gt; [k, s])), daily, skill_hist: skillHist, uniques_found: uqFound };
+             skill: Object.fromEntries(Object.entries(skills).map(([k, [, s]]) =&gt; [k, s])), daily, skill_hist: skillHist, uniques_found: uqFound, lit };
   }
 
   // What the page badges: for each crime tab, the names to look for and your $/nerve for each.
@@ -1083,12 +1091,19 @@ const CA = (() =&gt; {
   // "ok" (on target: leave it), "hot" (burning hot: no stoke), "over" (past its maximum: said, not advised on),
   // "burn" (climbing), "still" (stopped). No dampening advice (Aaron, 2026-10-29), and nothing standing: each call
   // comes from the fire as it is.
-  function fireCall(f, needs, stokeTime, t) {
+  // look: the fire's outlook (fireLook) or null. With one, the call can come before the fire shows it: "Ends ~28%"
+  // from the start where this job's fires have all ended on target, "Stoke now" while it's fresh where they've all
+  // ended short unstoked, "Ends ~93%" where they've all gone over.
+  function fireCall(f, needs, stokeTime, t, look) {
     const age = t - f.t0, p = f.pts.length ? f.pts[f.pts.length - 1][1] : 0, r = f.r;
     const { lo, hi } = fireTarget(needs), st = String(stokeTime || "").trim().toLowerCase();
     const at = /^\d+s$/.test(st) ? parseInt(st, 10) : null, atPct = /^\d+%$/.test(st) ? parseInt(st, 10) : null;
     const need = lo == null ? "" : lo &gt;= 100 ? "needs 100%" : hi != null ? `needs ${lo}-${hi}%` : `needs ${lo}%`;
+    const want = need || (hi != null ? `needs under ${hi}%` : "");
     const inside = (lo == null || p &gt;= lo) &amp;&amp; (hi == null || p &lt;= hi);
+    const L = look || null, ends = L ? `ends ~${L.end}%` : "";
+    const Lshort = !!L &amp;&amp; lo != null &amp;&amp; L.hi &lt; lo, Lover = !!L &amp;&amp; hi != null &amp;&amp; lo !== 100 &amp;&amp; L.lo &gt; hi;
+    const Lin = !!L &amp;&amp; !!want &amp;&amp; !Lshort &amp;&amp; !Lover &amp;&amp; (lo == null || L.lo &gt;= lo) &amp;&amp; (hi == null || L.hi &lt;= hi);
     if (hi != null &amp;&amp; p &gt; hi &amp;&amp; lo !== 100) return { kind: "over", text: `${p}%`, note: `over ${hi}%` };
     if (f.hot) return { kind: "hot", text: `${p}%`, note: p &gt;= 100 ? "100%: leave it" : "burning hot: no stoke" };
     // short: slowed well under the minimum (held until it climbs again, or gets there; 8 s after your stoke, quiet
@@ -1100,26 +1115,110 @@ const CA = (() =&gt; {
     f.alarm = false;
     // the recipe's own stoke, until you've stoked (f.stoked: your click on Torn's STOKE, seen, never made). Not on a
     // fire first seen already burning: its lit time is a guess from the % (one that has slowed reads short: 33 s for 44)
-    const due = !f.stoked, timed = due &amp;&amp; !f.est;
-    if (timed &amp;&amp; st === "early" &amp;&amp; age &lt; FIRE_EARLY) return { kind: "stoke", text: "Stoke now", note: "the recipe's early stoke" };
-    if (timed &amp;&amp; at != null &amp;&amp; age &lt; at - 2) return { kind: "wait", text: `Stoke in ${Math.ceil(at - 2 - age)}s`, note: `${p}%` };
-    if (timed &amp;&amp; at != null &amp;&amp; age &lt; at + 10) return { kind: "stoke", text: "Stoke now", note: `the recipe's stoke at ${at}s` };
-    if (due &amp;&amp; atPct != null &amp;&amp; p &gt;= atPct - 1 &amp;&amp; p &lt; 100) return { kind: "stoke", text: "Stoke now", note: `the recipe's stoke at ${atPct}%` };
-    if (f.slow &amp;&amp; st === "late" &amp;&amp; !(lo != null &amp;&amp; inside) &amp;&amp; (hi == null || p + 10 &lt; hi))
-      return { kind: "stoke", text: "Stoke now", note: `the recipe's late stoke${need ? `, ${need}` : ""}` };
-    if (f.slow &amp;&amp; (lo != null || hi != null) &amp;&amp; inside) return { kind: "ok", text: "On target", note: `${p}%, leave it` };
+    const due = !f.stoked, timed = due &amp;&amp; !f.est, why = Lshort ? `${ends} unstoked` : null;
+    // (no recipe stoke where 3 or more of this job's fires, unstoked, all ended on target)
+    if (!(Lin &amp;&amp; L.n &gt;= 3 &amp;&amp; f.stoke1 == null)) {
+      if (timed &amp;&amp; st === "early" &amp;&amp; age &lt; FIRE_EARLY) return { kind: "stoke", text: "Stoke now", note: why || "the recipe's early stoke" };
+      if (timed &amp;&amp; at != null &amp;&amp; age &lt; at - 2) return { kind: "wait", text: `Stoke in ${Math.ceil(at - 2 - age)}s`, note: why || `${p}%` };
+      if (timed &amp;&amp; at != null &amp;&amp; age &lt; at + 10) return { kind: "stoke", text: "Stoke now", note: why || `the recipe's stoke at ${at}s` };
+      if (due &amp;&amp; atPct != null &amp;&amp; p &gt;= atPct - 1 &amp;&amp; p &lt; 100) return { kind: "stoke", text: "Stoke now", note: why || `the recipe's stoke at ${atPct}%` };
+      if (f.slow &amp;&amp; st === "late" &amp;&amp; !(lo != null &amp;&amp; inside) &amp;&amp; (hi == null || p + 10 &lt; hi))
+        return { kind: "stoke", text: "Stoke now", note: `the recipe's late stoke${need ? `, ${need}` : ""}` };
+    }
+    if (f.slow &amp;&amp; want &amp;&amp; inside) return { kind: "ok", text: "On target", note: `${p}%, leave it` };
+    if (Lin &amp;&amp; !f.slow) return { kind: "ok", text: `Ends ~${L.end}%`, note: `${want}, leave it` };
+    // ends short unstoked: stoke while it's fresh, or when it slows where that's what has worked for this job (fires
+    // stoked late made it, early ones didn't) or the recipe says late
+    if (Lshort &amp;&amp; due &amp;&amp; !f.slow &amp;&amp; age &lt; 45) {
+      if (st === "late" || (L.late != null &amp;&amp; L.late &gt;= lo &amp;&amp; !(L.early != null &amp;&amp; L.early &gt;= lo)))
+        return { kind: "wait", text: "Stoke when it slows", note: `${ends} unstoked, ${need}` };
+      return { kind: "stoke", text: "Stoke now", note: `${ends} unstoked, ${need}` };
+    }
+    if (Lover) return { kind: "over", text: `Ends ~${L.end}%`, note: `over ${hi}%` };
     if (f.slow || (r != null &amp;&amp; r &lt; 0.1)) return { kind: "still", text: `${p}%`, note: need || "stopped climbing" };
-    return { kind: "burn", text: `${p}%`, note: need ? `\u2191 ${need}` : "\u2191 climbing" };
+    return { kind: "burn", text: `${p}%`, note: `\u2191 ${[ends, need].filter(Boolean).join(", ") || "climbing"}` };
+  }
+
+  // ---- how a job's fire burns (2.7.0; Aaron, 2026-12-21: "everyone gets the same fires every day") ----
+  // With the same fuel a job's fire burns the same way: in Aaron's recorded fires, 21 of 32 job-and-fuel groups ended
+  // within 6 points every time, most at exactly the same % (Restaurant, 1 Hydrogen Tank: 28% five times). The rest
+  // went out early on some days, or burned slower. So each fire is summed up (where it ended, when it stopped
+  // climbing, its best rate, how it was stoked), fires are grouped by job, fuel and stoking, and a group whose fires
+  // agree gives the timer an outlook: where this fire ends. (community.py has the same fire_summary/fire_profiles.)
+  const FIRE_FLAT = 20, FIRE_FIRM = 6, FIRE_ODD = 1 / 3, FIRE_LOG_DAYS = 45;
+  const fireSig = place =&gt; Object.entries(place || {}).filter(([, n]) =&gt; n &gt; 0).map(([k, n]) =&gt; `${k}:${n}`).sort().join(",");
+  const fireSc = (stokes, t0 = 0) =&gt; { const s = (stokes || []).map(x =&gt; x - t0).filter(x =&gt; x &gt;= 0).sort((a, b) =&gt; a - b);
+    return !s.length ? "none" : s[0] &lt;= FIRE_EARLY ? "early" : "late"; };
+  // One fire: pts [[s since lit, %]] while it burned, stokes [s], collect [s, %] when it was first seen out (COLLECT)
+  // or null -&gt; {end, stop, peak, sc}, or null when how it ended isn't known (no COLLECT seen and it hadn't held its %
+  // for 20 s). stop: when it reached its end (null when the readings missed it); peak: its best %/s over 6 s or more.
+  function fireSummary(pts, stokes, collect) {
+    const p = (pts || []).filter(x =&gt; x[0] &gt;= 0).sort((a, b) =&gt; a[0] - b[0] || a[1] - b[1]);
+    if (p.length &lt; 3) return null;
+    let peak = 0;
+    for (let i = 0, j = 0; i &lt; p.length; i++) {
+      j = Math.max(j, i + 1);
+      while (j &lt; p.length &amp;&amp; p[j][0] - p[i][0] &lt; FIRE_SPAN) j++;
+      if (j &lt; p.length) peak = Math.max(peak, (p[j][1] - p[i][1]) / (p[j][0] - p[i][0]));
+    }
+    let end;
+    if (collect) end = collect[1];
+    else {
+      const last = p[p.length - 1], first = p.find(x =&gt; x[1] === last[1]);
+      if (last[0] - first[0] &lt; FIRE_FLAT) return null;
+      end = last[1];
+    }
+    const reach = p.find(x =&gt; x[1] &gt;= end - 1);
+    const stop = reach ? reach[0] : collect &amp;&amp; collect[0] - p[p.length - 1][0] &lt;= 15 ? collect[0] : null;
+    return { end, stop: stop == null ? null : Math.round(stop), peak: Math.round(peak * 100) / 100, sc: fireSc(stokes) };
+  }
+  // fires [{t: job title, fuel, sc, end, stop, peak}] -&gt; {title: [{fuel, sc, n, end: [min, q25, q50, q75, max],
+  // stop: [q25, q50, q75] or null, peak}]}, a group per fuel and stoking with 2 or more fires
+  const quant = (s, f) =&gt; { const i = (s.length - 1) * f, lo = Math.floor(i), hi = Math.ceil(i); return s[lo] + (s[hi] - s[lo]) * (i - lo); };
+  function fireProfiles(fires) {
+    const by = new Map(), out = {};
+    for (const x of fires || []) { const k = `${x.t}\n${x.fuel}\n${x.sc}`; (by.get(k) || by.set(k, []).get(k)).push(x); }
+    for (const [k, xs] of by) {
+      if (xs.length &lt; 2) continue;
+      const [t, fuel, sc] = k.split("\n"), num = (a, b) =&gt; a - b;
+      const e = xs.map(x =&gt; x.end).sort(num), st = xs.map(x =&gt; x.stop).filter(x =&gt; x != null).sort(num), pk = xs.map(x =&gt; x.peak).sort(num);
+      (out[t] = out[t] || []).push({ fuel, sc, n: xs.length, end: [e[0], ...[0.25, 0.5, 0.75].map(f =&gt; Math.round(quant(e, f))), e[e.length - 1]],
+        stop: st.length &gt;= 2 ? [0.25, 0.5, 0.75].map(f =&gt; Math.round(quant(st, f))) : null, peak: Math.round(quant(pk, 0.5) * 100) / 100 });
+    }
+    return out;
+  }
+  // The outlook for a live fire: cands [{src, groups}], best first (today's community fires, your own, the community's).
+  // The group for its fuel (unknown: the recipe's, or the only one the job has) and its stoking so far, if those
+  // fires agree (all within 6 points; with 5 or more, the middle half within 4). None while this fire burns unlike
+  // them (its best rate a third off theirs, past 12 s; a fire first seen mid-burn has no best rate to go on: it's
+  // seen slowing). -&gt; {src, n, end, lo, hi, stop, early, late} (early/late: where
+  // that fuel's fires stoked that way ended, if they agreed) or null.
+  function fireLook(cands, f, t, fuel, recipeFuel) {
+    const sc = fireSc(f.stoke1 != null ? [f.stoke1] : [], f.t0);
+    const all = g =&gt; g.n &gt;= 2 &amp;&amp; g.end[4] - g.end[0] &lt;= FIRE_FIRM;
+    const firm = g =&gt; !!g &amp;&amp; (all(g) || (g.n &gt;= 5 &amp;&amp; g.end[3] - g.end[1] &lt;= 4));
+    for (const c of cands || []) {
+      const gs = (c &amp;&amp; c.groups) || [], fuels = [...new Set(gs.map(g =&gt; g.fuel))];
+      const fu = fuel || (recipeFuel &amp;&amp; fuels.includes(recipeFuel) ? recipeFuel : fuels.length === 1 ? fuels[0] : null);
+      const g = fu != null &amp;&amp; gs.find(x =&gt; x.fuel === fu &amp;&amp; x.sc === sc);
+      if (!firm(g)) continue;
+      if (!f.est &amp;&amp; t - f.t0 &gt; 12 &amp;&amp; f.peak &gt; 0 &amp;&amp; g.peak &gt; 0 &amp;&amp; Math.abs(f.peak - g.peak) &gt; g.peak * FIRE_ODD) return null;
+      const alt = s =&gt; { const a = gs.find(x =&gt; x.fuel === fu &amp;&amp; x.sc === s); return firm(a) ? a.end[2] : null; };
+      const [lo, hi] = all(g) ? [g.end[0], g.end[4]] : [g.end[1], g.end[3]];  // (all of them, else the middle half)
+      return { src: c.src, n: g.n, end: g.end[2], lo, hi, stop: g.stop, early: alt("early"), late: alt("late") };
+    }
+    return null;
   }
 
   return { classify, load, arsonJobs, scamConversations, community, report, pageValues, jobTitle, slug, NAMES, disposalMethods,
-           outcomes, leaders, SCOUT_ANY, gkey, uniqueStatus, fireTarget, fireAdd, fireRate, fireCall };
+           outcomes, leaders, SCOUT_ANY, gkey, uniqueStatus, fireTarget, fireAdd, fireRate, fireCall,
+           fireSig, fireSc, fireSummary, fireProfiles, fireLook, FIRE_LOG_DAYS };
 })();
 
 if (typeof module !== "undefined" &amp;&amp; module.exports) module.exports = CA;  // for tests (node)
 else (async function main() {
   "use strict";
-  const CA_VERSION = "2.6.0";  // (kept in step with @version: Torn PDA doesn't report a script's version)
+  const CA_VERSION = "2.7.0";  // (kept in step with @version: Torn PDA doesn't report a script's version)
   const CA_CHANNEL = "public";  // (publishing sets "beta" in the beta copy)
   const url = new URL(location.href);
   const onCrimes = url.searchParams.get("sid") === "crimes";
@@ -1443,7 +1542,7 @@ else (async function main() {
   const olderThan = t =&gt; { let lo = 0, hi = storedTs.length; while (lo &lt; hi) { const m = (lo + hi) &gt;&gt; 1; if (storedTs[m] &lt; t) lo = m + 1; else hi = m; } return lo; };
   async function recompute() {
     const t0 = performance.now();
-    try { return await recomputeNow(); } finally { rcMs = performance.now() - t0; commShare(false); commFetch(false); }
+    try { return await recomputeNow(); } finally { rcMs = performance.now() - t0; commShare(false); commFetch(false); commFirePost(); }
   }
   async function recomputeNow() {
     const rows = get("key", "") ? await idb.all().catch(() =&gt; []) : [];
@@ -2183,7 +2282,11 @@ else (async function main() {
   // daily: per crime option, your tries (rounded down), success rate, $/nerve and skill band; per arson job, how many
   // jobs followed the community recipe (or not) and how many failed. No logs. A number shows
   // only when 5 or more players are behind it. Turning it off deletes everything about you there.
-  const COMMUNITY = "https://api.tornbrain.com", KIND_OK = /^[A-Za-z0-9 '&amp;().,:/+\-]{1,60}$/;
+  // 2.7.0, with "share my fires" on (part of joining; asked once of those who joined before): each Arson fire the fire
+  // timer watched, as it's matched to the logs: the job, the day, the fuel placed, the stoke times and its burn
+  // readings. Back come today's and the community's fires of each job (5 or more players behind a number, as ever).
+  // (2.7.0: ! % ? as well: three Arson titles have them, "Fire Kills 99.9% of Bacteria", and weren't shared before)
+  const COMMUNITY = "https://api.tornbrain.com", KIND_OK = /^[A-Za-z0-9 '&amp;().,:/+!%?\-]{1,60}$/;
   const commState = () =&gt; get("community", {});  // { token, at: last shared, err }
   async function commCall(method, path, body) {
     const c = commState(), headers = { "Content-Type": "application/json" };
@@ -2198,11 +2301,13 @@ else (async function main() {
   async function commJoin() {
     const j = await commCall("POST", "/v1/join", { key: get("key", "") });
     set("community", { token: j.token, at: 0, err: "" });
+    set("shareFires", true);  // (the ask names them)
     await commShare(true);
   }
   async function commLeave() {
     try { await commCall("POST", "/v1/leave", {}); } catch (e) { /* already gone */ }
-    set("community", {}); set("communityNumbers", null);
+    set("community", {}); set("communityNumbers", null); set("communityFires", null); set("shareFires", null); set("firesSent", {});
+    commFiresMem = null;
   }
   async function commShare(force) {
     const c = commState();
@@ -2233,6 +2338,43 @@ else (async function main() {
     try { set("communityNumbers", { got: Date.now(), ...(await commCall("GET", "/v1/numbers")) }); }
     catch (e) { if (e.status === 401) set("community", {}); }
   }
+  // fires (2.7.0): yours go once matched to the logs, a few at a time (today's jobs are worth most today); today's and
+  // the community's fires of each job come back every 15 minutes while you're on Arson
+  let commFiresMem = null, firePostAt = 0;
+  const commFiresNow = () =&gt; commFiresMem || (commFiresMem = get("communityFires", null));
+  const fireShareOn = () =&gt; !!commState().token &amp;&amp; get("shareFires", null) === true;
+  async function commFireFetch(force) {
+    const cur = commFiresNow();
+    if (!commState().token || (!force &amp;&amp; cur &amp;&amp; Date.now() - cur.got &lt; 15 * 60000)) return;
+    try {
+      const j = await commCall("GET", "/v1/fires");
+      commFiresMem = { got: Date.now(), day: j.day, titles: j.titles || {}, today: j.today || {} };
+      set("communityFires", commFiresMem);
+    } catch (e) {
+      if (e.status === 401) set("community", {});
+      else commFiresMem = { ...(cur || {}), got: Date.now() };  // (an older server, or offline: tried again in 15 minutes)
+    }
+  }
+  const fireOk = x =&gt; x.sum &amp;&amp; KIND_OK.test(x.t) &amp;&amp; x.p.length &gt;= 3 &amp;&amp; x.p.length &lt;= 150 &amp;&amp; Object.keys(x.fuelBy).length &lt;= 6
+    &amp;&amp; Object.entries(x.fuelBy).every(([k, n]) =&gt; KIND_OK.test(k) &amp;&amp; Number.isInteger(n) &amp;&amp; n &gt;= 1 &amp;&amp; n &lt;= 20) &amp;&amp; (!x.c || x.c[0] &lt;= 3 * 86400);
+  async function commFirePost() {
+    if (!fireShareOn() || Date.now() - firePostAt &lt; 10 * 60000) return;
+    const sent = get("firesSent", {}), key = x =&gt; `${x.t}|${x.d}`;
+    const fresh = myFires().filter(x =&gt; fireOk(x) &amp;&amp; !sent[key(x)]).slice(0, 60);
+    if (!fresh.length) return;
+    firePostAt = Date.now();
+    try {
+      await commCall("POST", "/v1/fires", { fires: fresh.map(x =&gt; ({ t: x.t, d: x.d, f: x.fuelBy, s: x.s.slice(0, 12).map(v =&gt; Math.round(v)), p: x.p, c: x.c })) });
+      const now = Date.now() / 1000;
+      for (const x of fresh) sent[key(x)] = Math.round(now);
+      set("firesSent", Object.fromEntries(Object.entries(sent).filter(([, t]) =&gt; t &gt; now - 50 * 86400)));
+      await commFireFetch(true);
+    } catch (e) { if (e.status === 401) set("community", {}); }
+  }
+  async function commFiresOff() {  // (stop sharing them: the server forgets yours)
+    set("shareFires", false); set("firesSent", {});
+    try { await commCall("POST", "/v1/fires", { fires: [], clear: true }); } catch (e) { /* tried again if turned on and off again */ }
+  }
   // an option's community number: players at your skill where there are enough of them, else everyone's
   function commFor(v) {
     const n = get("communityNumbers", null), r = n &amp;&amp; (n.rows || []).find(x =&gt; x.c === v.crime_id &amp;&amp; x.k === v.kind);
@@ -2258,6 +2400,7 @@ else (async function main() {
     if (commAsk &amp;&amp; !on) {
       const box = $("div", "ca-commask");
       box.append($("div", "", "Shared with tornbrain.com, per crime option: your tries (rounded down), success rate, $/nerve and skill band; per arson job, how many of your jobs followed the community recipe and how many failed. No logs."),
+        $("div", "", "And each Arson fire the fire timer watches: the job, the day, the fuel you placed, when you stoked and its burn %, so the timer can say where today's jobs end."),
         $("div", "", "Your key goes there once so it can ask Torn who you are; it keeps a scrambled id and drops the key."),
         $("div", "", "Numbers show once 5 or more players share. Turn this off any time: everything about you is deleted."));
       const go = $("button", "ca-pbtn", "Join"), no = $("button", "ca-link", "Not now");
@@ -2272,6 +2415,25 @@ else (async function main() {
       box.append(row);
       if (!get("sync", {}).done) box.append($("div", "ca-muted", "Your numbers go once your history has finished loading."));
       w.append(box);
+    }
+    if (on) {  // your fires (2.7.0): asked once of players who joined before; a switch after that
+      const sf = get("shareFires", null);
+      if (sf === null) {
+        const box = $("div", "ca-commask"), yes = $("button", "ca-pbtn", "Share fires"), no = $("button", "ca-link", "No thanks");
+        box.append($("div", "", "New: share your Arson fires too? The job, the day, the fuel you placed, when you stoked and its burn %, as the fire timer saw them. Back come today's fires of each job, so the timer can say where it ends."));
+        yes.type = no.type = "button";
+        yes.onclick = e =&gt; { e.stopPropagation(); set("shareFires", true); firePostAt = 0; commFirePost(); renderPanel(); };
+        no.onclick = e =&gt; { e.stopPropagation(); set("shareFires", false); renderPanel(); };
+        const row = $("div", "ca-krow"); row.append(yes, no); box.append(row);
+        w.append(box);
+      } else {
+        const fl = $("label", "ca-auto"), fc = $("input");
+        fc.type = "checkbox"; fc.checked = sf === true;
+        fc.onchange = async () =&gt; { if (fc.checked) { set("shareFires", true); firePostAt = 0; commFirePost(); } else await commFiresOff(); renderPanel(); };
+        fl.append(fc, "Share my Arson fires too");
+        fl.title = "The job, the day, the fuel you placed, when you stoked and its burn %, as the fire timer saw them. Off: tornbrain.com forgets yours.";
+        w.append(fl);
+      }
     }
     const n = get("communityNumbers", null);
     const status = commBusy ? "working\u2026" : c.err ? `couldn't reach tornbrain.com: ${c.err}`
@@ -3001,7 +3163,7 @@ else (async function main() {
       if (picker) pickRight(b, host);
       if ((picker || tight) &amp;&amp; !phone) [0, 450, 1200].forEach(ms =&gt; setTimeout(() =&gt; fitChip(b), ms));
       chipV.set(b, v);
-      if (k === "arson") fireRows.set(b, { row, needs, name: full, v });
+      if (k === "arson") fireRows.set(b, { row, needs, name: full, title: raw, v });
       if (v.methods) markMethods(row, v);
     }
     if (k === "burglary") anyChips(root, k);
@@ -3027,6 +3189,8 @@ else (async function main() {
   // since it was lit, its %, and what it needs now (CA.fireCall) go in a bubble rising out of its grade. The bubble
   // never takes a tap (it can sit over Torn's buttons) and goes when the fire's out (COLLECT). Read-only: your own
   // click on Torn's STOKE is noticed, so the recipe's "stoke now" stops asking; nothing is ever clicked for you.
+  // 2.7.0: where the fire will end ("Ends ~86%"), from today's fires of the job (community), else your own, else the
+  // community's of all days (CA.fireLook), as soon as they agree and this one burns like them.
   const fireRows = new WeakMap(), FIRES = new Map(), FIRE_KEEP = 900;  // (a lit time is kept 15 min, for a reload)
   const FIRE_ACTION = /^(stoke|dampen|ignite|collect|place|plant|inquire|breach)$/i;
   function rowFire(row) {  // the job's burn % and the action its button offers, from Torn's own text ("53%", "STOKE")
@@ -3041,9 +3205,10 @@ else (async function main() {
   }
   const mmss = s =&gt; `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   const keptFires = now =&gt; Object.fromEntries(Object.entries(get("fires", {})).filter(([, x]) =&gt; x &amp;&amp; now - x.t0 &lt; FIRE_KEEP));
-  function endFire(name) {
+  function endFire(name, collect) {  // (collect: [when, %] as the fire was first seen out)
     const f = FIRES.get(name);
     if (f &amp;&amp; f.el) f.el.remove();
+    if (f) logFire(f, collect);
     FIRES.delete(name);
     const kept = keptFires(Date.now() / 1000);
     if (name in kept) { delete kept[name]; set("fires", kept); }
@@ -3078,6 +3243,7 @@ else (async function main() {
   }
   function fireTick() {
     const on = tabKey(tab) === "arson" &amp;&amp; document.visibilityState !== "hidden", now = Date.now() / 1000;
+    if (on) commFireFetch(false);  // (every 15 minutes at most)
     for (const f of FIRES.values()) f.on = false;
     if (on) for (const chip of crimeRoot().querySelectorAll(".ca-chip")) {
       const fr = fireRows.get(chip);
@@ -3085,7 +3251,7 @@ else (async function main() {
       if (!FIRES.has(fr.name) &amp;&amp; !/stoke|dampen|ignite/i.test(fr.row.textContent || "")) continue;  // (a job on offer)
       const { pct, action } = rowFire(fr.row);
       const live = pct != null &amp;&amp; !!action &amp;&amp; (/^(STOKE|DAMPEN)$/.test(action) || (action === "IGNITE" &amp;&amp; pct &gt; 0));
-      if (!live) { if (FIRES.has(fr.name) &amp;&amp; action) endFire(fr.name); continue; }
+      if (!live) { if (FIRES.has(fr.name) &amp;&amp; action) endFire(fr.name, action === "COLLECT" &amp;&amp; pct != null ? [now, pct] : null); continue; }
       let f = FIRES.get(fr.name);
       if (!f) {  // first seen burning: lit about pct/1.2 s ago (a fresh fire climbs ~1.2%/s), or when a reload last saw it
         const kept = keptFires(now), was = kept[fr.name];
@@ -3093,16 +3259,62 @@ else (async function main() {
         if (!was) set("fires", { ...kept, [fr.name]: { t0: f.t0, est: f.est } });
         FIRES.set(fr.name, f);
       }
-      Object.assign(f, { row: fr.row, chip, on: true, seen: now });
+      Object.assign(f, { row: fr.row, chip, on: true, seen: now, title: fr.title });
       CA.fireAdd(f, now, pct, action);
-      drawFire(fr.name, f, CA.fireCall(f, fr.needs, fr.v.community &amp;&amp; fr.v.community.stoke_time, now), now);
+      const c = fr.v.community;
+      drawFire(fr.name, f, CA.fireCall(f, fr.needs, c &amp;&amp; c.stoke_time, now, CA.fireLook(fireCands(fr.title), f, now, fuelNow(fr.title, f), c &amp;&amp; c.fuel)), now);
     }
     for (const [name, f] of FIRES) {
       if (f.on) continue;
       if (f.el) placeFire(f);  // (off the page or another tab: hidden, kept a while for coming back)
-      if (now - f.seen &gt; 120) { if (f.el) f.el.remove(); FIRES.delete(name); }
+      if (now - f.seen &gt; 120) { if (f.el) f.el.remove(); logFire(f, null); FIRES.delete(name); }
     }
   }
+  // ---- your fires (2.7.0; Aaron, 2026-12-21: "everyone gets the same fires every day") ----
+  // Each fire the timer watched is kept 45 days: the job, when it was lit, its readings (each change of %) and how it
+  // was first seen out. Matched to its job in the logs (when it was lit for sure, the fuel placed, the stokes), your
+  // fires of a job, grouped by fuel and stoking, give the timer its outlook (CA.fireLook). With community numbers on
+  // (and "share my fires" too), they're shared, and today's and the community's fires of a job come back.
+  const FIRE_LOG_MAX = 300;
+  function logFire(f, collect) {
+    if (!f.title || f.pts.length &lt; 3) return;
+    const at = t =&gt; Math.round((t - f.t0) * 10) / 10, pts = [];
+    f.pts.forEach(([t, p], i) =&gt; { if (!pts.length || pts[pts.length - 1][1] !== p || i === f.pts.length - 1) pts.push([at(t), p]); });
+    while (pts.length &gt; 150) pts.splice(1, pts.length - 150);  // (the server takes 150: the start goes, the climb and end stay)
+    const now = Date.now() / 1000, rec = { t: f.title, t0: Math.round(f.t0), est: !!f.est, p: pts, c: collect ? [at(collect[0]), collect[1]] : null };
+    const log = get("fireLog", []).filter(x =&gt; x.t0 &gt; now - CA.FIRE_LOG_DAYS * 86400 &amp;&amp; !(x.t === rec.t &amp;&amp; Math.abs(x.t0 - rec.t0) &lt; 3600));
+    log.push(rec);
+    set("fireLog", log.slice(-FIRE_LOG_MAX));
+    myCache = null;
+  }
+  // your fires matched to the logs' jobs (lit within 3 minutes of when the page showed it lit; 15 when that was a
+  // guess), on the logs' clock: [{t, d (UTC day), fuel, fuelBy, s, p, c, sum}]
+  function myFires() {
+    const lit = (summary &amp;&amp; summary.all.lit) || [], out = [];
+    for (const r of get("fireLog", [])) {
+      const j = lit.find(j =&gt; CA.jobTitle(j.job) === r.t &amp;&amp; Math.abs(j.ignited - r.t0) &lt;= (r.est ? 900 : 180));
+      if (!j) continue;
+      const sh = r.t0 - j.ignited, p = r.p.map(([t, v]) =&gt; [Math.round((t + sh) * 10) / 10, v]).filter(x =&gt; x[0] &gt;= 0 &amp;&amp; x[0] &lt;= 1200);
+      const c = r.c ? [Math.max(0, Math.round(r.c[0] + sh)), r.c[1]] : null, s = j.stokes.map(x =&gt; x - j.ignited).filter(x =&gt; x &gt;= 0 &amp;&amp; x &lt;= 1200);
+      out.push({ t: r.t, d: Math.floor(j.ignited / 86400), fuel: j.fuel, fuelBy: j.fuelBy, s, p, c, sum: CA.fireSummary(p, s, c) });
+    }
+    return out;
+  }
+  let myCache = null, myFor = -1;
+  const myProfiles = () =&gt; {
+    if (!myCache || myFor !== version) { myCache = CA.fireProfiles(myFires().filter(x =&gt; x.sum).map(x =&gt; ({ t: x.t, fuel: x.fuel, ...x.sum }))); myFor = version; }
+    return myCache;
+  };
+  // the fuel in a fire burning now, once the logs have it (else the recipe's is assumed)
+  const fuelNow = (title, f) =&gt; { const j = ((summary &amp;&amp; summary.all.lit) || []).find(j =&gt; CA.jobTitle(j.job) === title &amp;&amp; Math.abs(j.ignited - f.t0) &lt;= 900); return j ? j.fuel : null; };
+  // where the outlook can come from, best first: today's fires of the job (everyone gets the same jobs each day), your
+  // own, the community's
+  function fireCands(title) {
+    const cf = commFiresNow(), today = cf &amp;&amp; cf.day === Math.floor(Date.now() / 86400000) ? cf.today : null;
+    return [{ src: "today", groups: today &amp;&amp; today[title] }, { src: "you", groups: myProfiles()[title] },
+            { src: "community", groups: cf &amp;&amp; cf.titles &amp;&amp; cf.titles[title] }];
+  }
+
   let firePlacing = false;
   addEventListener("scroll", () =&gt; {
     if (firePlacing || !FIRES.size) return;
@@ -3114,7 +3326,7 @@ else (async function main() {
     if (!FIRES.size) return;
     const b = e.target &amp;&amp; e.target.closest ? e.target.closest("button, [role='button']") : null;
     if (!b || b.closest(SKIP) || !/^\s*stoke/i.test(b.textContent || "")) return;
-    for (const f of FIRES.values()) if (f.row &amp;&amp; f.row.contains(b)) { f.stoked = Date.now() / 1000; f.alarm = false; }
+    for (const f of FIRES.values()) if (f.row &amp;&amp; f.row.contains(b)) { f.stoked = Date.now() / 1000; if (f.stoke1 == null) f.stoke1 = f.stoked; f.alarm = false; }
   }, true);
 
   // Options as they first show on their page: one that appears for the first time (unlocked as your skill rose, or a
@@ -3830,8 +4042,9 @@ else (async function main() {
     <div class="table-scroll">
       <table class="facts">
         <tr><th scope="row">What's shared</th><td>Per crime option: your tries (rounded down), success rate, $/nerve and skill band. Per arson job: how many of your jobs followed the community recipe, ran another way, or failed (counts only). No logs, no times. Once your whole history has loaded, at most daily.</td></tr>
+        <tr><th scope="row">Your fires (2.7)</th><td>Each Arson fire the fire timer watches, once your logs show it: the job, the day, the fuel you placed, when you stoked and its burn % second by second. No logs, no player id. They're kept 120 days. Back come today's fires and the last 120 days' fires of each job, so the timer can say where a fire ends. Turn off <b>Share my Arson fires too</b> and yours are deleted; if you joined before 2.7 you're asked once first.</td></tr>
         <tr><th scope="row">Your key</th><td>Sent once to <code>api.tornbrain.com</code>, which asks Torn whose it is, keeps a scrambled id so you count once, and drops the key.</td></tr>
-        <tr><th scope="row">What you see</th><td>A number only when 5 or more players are behind it.</td></tr>
+        <tr><th scope="row">What you see</th><td>A number only when 5 or more players are behind it (for fires: 5 or more players' fires of that job with that fuel).</td></tr>
         <tr><th scope="row">Leaving</th><td>Untick it: everything about you there is deleted.</td></tr>
       </table>
     </div>
