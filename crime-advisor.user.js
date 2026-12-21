@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Crime Advisor ($/nerve)
 // @namespace    ajthesecond.crime-advisor
-// @version      2.4.1
+// @version      2.5.0
 // @description  Grades every option on Torn's crime pages by your own $/nerve (S/A/B/C), with a card per option (odds, top items, arson recipes, disposal method) and your best crimes. Private by default: your data stays in your browser.
 // @author       AJTheSecond [3395781]
 // @homepageURL  https://tornbrain.com/
@@ -786,7 +786,7 @@ const CA = (() => {
 if (typeof module !== "undefined" && module.exports) module.exports = CA;  // for tests (node)
 else (async function main() {
   "use strict";
-  const CA_VERSION = "2.4.1";  // (kept in step with @version: Torn PDA doesn't report a script's version)
+  const CA_VERSION = "2.5.0";  // (kept in step with @version: Torn PDA doesn't report a script's version)
   const CA_CHANNEL = "public";  // (publishing sets "beta" in the beta copy)
   const url = new URL(location.href);
   const onCrimes = url.searchParams.get("sid") === "crimes";
@@ -1979,13 +1979,20 @@ else (async function main() {
     box.append(lab, st);
     return box;
   }
+  // The notice can be put away (2.5.0): its x hides it, and the button's dot, until a newer version than that comes
+  // out. Settings still says "Update ready" with its Install link. (Aaron's Torn PDA, 2026-12-20: the beta copy lagged
+  // the public one, so installing it never cleared the notice, and nothing else could.)
+  const updShown = () => updReady() && get("updSkip", "") !== get("updLatest", "");
   function updNotice() {
-    if (!updReady()) return null;
+    if (!updShown()) return null;
     const d = $("div", "ca-upd"), a = $("a", "ca-updgo", "Install");
     a.href = get("updUrl", "https://tornbrain.com/crime-advisor.user.js"); a.target = "_blank"; a.rel = "noopener";
     const n = $("a", "ca-updnote", "what's new");
     n.href = "https://tornbrain.com/#new"; n.target = "_blank"; n.rel = "noopener";
-    d.append($("span", "", `Update ready: ${get("updLatest", "")}`), n, a);
+    const x = $("button", "ca-x", "✕");
+    x.type = "button"; x.title = "Not now: hide this until the next version";
+    x.onclick = e => { e.stopPropagation(); set("updSkip", get("updLatest", "")); glance(); renderPanel(); };
+    d.append($("span", "", `Update ready: ${get("updLatest", "")}`), n, a, x);
     return d;
   }
 
@@ -2445,7 +2452,7 @@ else (async function main() {
     cracking: "Your rig's brute-force strength sets the pace; guess the last letters yourself to save nerve.",
     forgery: "Projects unlock every 25 levels (25, 50, 75). Every step but the last gives the same skill, so level on the projects you critically fail least (Driver's Licenses work all the way). Sell finished documents to the Print Store or to other players, whichever pays more.",
     scamming: "Rotate scam types (repeating one lowers responses) and cash out before suspicion builds.",
-    arson: "Follow the recipe's steps. Accidental and insurance jobs want low suspicion: a Lighter, never the Flamethrower. Highly suspicious ones want Gasoline or Magnesium (the Flamethrower from skill 80).",
+    arson: "Follow the recipe's steps, then let it burn: stoke again only while the fire is still climbing. Accidental and insurance jobs want low-suspicion fuel (Oxygen, Potassium Nitrate, Kerosene). Highly suspicious ones want Gasoline or Magnesium (the Flamethrower from skill 80).",
   };
   // The badge's setting: "always", "until100" (hidden once a crime is done) or "off"; 2.2.24's "hide" checkbox is off
   const skillMode = () => { const m = get("skillBadge", null); return ["always", "until100", "off"].includes(m) ? m : get("hideSkill", false) ? "off" : "always"; };
@@ -2517,14 +2524,14 @@ else (async function main() {
     }
   }
 
-  // A job that must look accidental (an insurance job) fails if it's lit or stoked with the Flamethrower, though the
-  // community recipe often says to: the card's recipe just says Lighter. One that must look highly suspicious is the
-  // other way round: its recipe's Ignite step says Flamethrower (Aaron, 2026-10-18). No warning either way.
-  const ACCIDENT = /accident|insurance/i, SUSPICIOUS = /suspicious/i;
-  // (the Flamethrower is Arson's skill-80 unlock: below that a recipe can't ask for it; Emforus, the Torn wiki)
-  const FT_SKILL = 80, ftOK = () => { const s = values && values.crime_skill && values.crime_skill.arson; return s != null && s >= FT_SKILL; };
-  const flameBanned = (needs, v) => needs.some(n => ACCIDENT.test(n)) && !!v.community &&
-    v.community.steps.some(([k, t]) => /^(Ignite|Stoke)$/.test(k) && /flamethrower/i.test(t));
+  // A job that must look highly suspicious: its recipe's Ignite step says Flamethrower (Aaron, 2026-10-18). An
+  // accidental or insurance job keeps the recipe's own tool (2.5.0; 2.3.x-2.4.x swapped in a Lighter): the Ledger lights
+  // 14 of them with the Flamethrower, and on those Aaron's jobs failed 9 of 234, no more than any other job. What fails
+  // an accidental fire is suspicion, from the fuel (Arson 101: Oxygen, Potassium Nitrate, Kerosene keep it low).
+  const SUSPICIOUS = /suspicious/i;
+  // (the Flamethrower is Arson's skill-80 unlock: below that a recipe can't ask for it; Emforus, the Torn wiki. A skill
+  // not read yet isn't "below 80": the recipe stays as written)
+  const FT_SKILL = 80, ftOK = () => { const s = values && values.crime_skill ? values.crime_skill.arson : null; return s == null || s >= FT_SKILL; };
   // A job's requirements are icons whose labels end in "required"/"requested" (e.g. "Total destruction required"):
   // read them from the job's own row, the largest box around its name that holds no other job's name.
   function requirements(el, byName) {
@@ -2597,9 +2604,7 @@ else (async function main() {
       const rowText = row.textContent || "", pct = +((rowText.match(/(\d{1,3})%/) || [])[1] ?? NaN);
       const short100 = needs.some(n => /total destruction/i.test(n)) && /COLLECT/.test(rowText) && pct < 100;
       const collect = k === "arson" && !short100 && /COLLECT/.test(rowText);  // (Torn's COLLECT button on the job)
-      // (an accidental-fire job: the recipe just says Lighter and the grade is the job's own; no warning, no second
-      // opinion. Aaron, 2026-10-18: "they didn't need the bad advice plus better advice")
-      const lvl = levelOn(k), noFT = flameBanned(needs, v), tier = lvl ? levelTier(v) : tierOf(v, best, short100, false, collect);
+      const lvl = levelOn(k), tier = lvl ? levelTier(v) : tierOf(v, best, short100, false, collect);
       // (Arson only: a fire you can't finish fails; other crimes are a step at a time)
       const need = k !== "arson" || collect || short100 ? null : nerveFor(v), low = !!need && nv != null && need > nv;
       const picker = !!host.closest("button:not(.ca-badge), [class*='dropdown'], [class*='select']");
@@ -2630,7 +2635,7 @@ else (async function main() {
       // (the card's title in full, "Sports Arena: Boxing Clever", as Best here lists it: its place where the name has one)
       const nsl = nameSlot(host, k), place = nsl !== host && ownText(nsl) && ownText(nsl) !== raw ? ownText(nsl) : "";
       const full = place ? `${place}: ${raw}` : raw;
-      b.onclick = e => { e.preventDefault(); e.stopPropagation(); openPop(b, v, needs, short100 ? pct : null, { name: full, tier, best, noFT, wantFT: needs.some(n => SUSPICIOUS.test(n)) && ftOK(), suspicious: needs.some(n => SUSPICIOUS.test(n)), star, need, nv, low }); };
+      b.onclick = e => { e.preventDefault(); e.stopPropagation(); openPop(b, v, needs, short100 ? pct : null, { name: full, tier, best, wantFT: needs.some(n => SUSPICIOUS.test(n)) && ftOK(), suspicious: needs.some(n => SUSPICIOUS.test(n)), star, need, nv, low }); };
       if (slot !== host) host.querySelector(":scope > .ca-chip")?.remove();  // (one chip a row)
       // before Torn's abandon cross where a row has one (Burglary's targets): it grows on hover and pushed the chip
       // out from under the cursor
@@ -2747,7 +2752,7 @@ else (async function main() {
     const reopen = pop && pop.dataset.kind === v.kind;
     closePop();
     if (reopen) return;
-    const { name, tier, best, noFT, wantFT, suspicious, star, need, nv, low } = ctx, avg = values && values.overall, o = v.outcomes;
+    const { name, tier, best, wantFT, suspicious, star, need, nv, low } = ctx, avg = values && values.overall, o = v.outcomes;
     const skNow = ((values && values.crime_skill) || {})[CA.slug(CA.NAMES[v.crime_id] || "")];  // (your skill in this crime)
     pop = $("div", "ca-pop ca-card");
     pop.dataset.kind = v.kind;
@@ -2796,19 +2801,20 @@ else (async function main() {
     // Arson: the recipe is what you act on, so it's on the card (Place / Ignite / Stoke), not behind "More"
     const c = v.community;
     // (below skill 80 there's no Flamethrower: a Lighter fire runs cooler, so on a job with a damage target say so; a
-    // player at 49% on "More than 51% damage" with the recipe's 2 Gasoline and a Lighter, 2026-10-19. An accidental
-    // job's Lighter is the right tool, nothing to add.)
-    const lowFT = !noFT && !ftOK();
-    const steps = c && c.steps ? c.steps.map(([s, t]) => [s, (noFT || !ftOK()) && /^(Ignite|Stoke)$/.test(s) && /flamethrower/i.test(t)
-      ? t.replace(/flamethrower/ig, "Lighter") + (lowFT && s === "Ignite" ? " (Flamethrower from skill 80; the fire runs cooler, so stoke to reach the target)" : "")
+    // player at 49% on "More than 51% damage" with the recipe's 2 Gasoline and a Lighter, 2026-10-19)
+    const steps = c && c.steps ? c.steps.map(([s, t]) => [s, !ftOK() && /^(Ignite|Stoke)$/.test(s) && /flamethrower/i.test(t)
+      ? t.replace(/flamethrower/ig, "Lighter") + (s === "Ignite" ? " (Flamethrower from skill 80; the fire runs cooler, so stoke to reach the target)" : "")
       : wantFT && s === "Ignite" ? "Flamethrower" : t]) : [];
     if (wantFT && steps.length && !steps.some(([s]) => s === "Ignite")) steps.splice(1, 0, ["Ignite", "Flamethrower"]);
-    // the job's damage target as the last step: the recipe is the same for every instance, the requirement isn't
+    // the job's damage target as the last step: the recipe is the same for every instance, the requirement isn't. The
+    // target alone, with no standing "stoke if it's short" (2.5.0; Aaron, 2026-12-20: advice that wants nothing more of
+    // you once the recipe's done shouldn't hang on the card). It invited late stokes: Law Firm's 60-80% job, stoked
+    // again once the fire had stopped climbing, ended at 51% and 53%; a stoke while it still climbed made 65%.
     const dmg = needs.map(n => {
       let m;
-      if (/total destruction/i.test(n)) return "100% damage: stoke until it's all gone";
-      if ((m = n.match(/between\s+(\d+)%\s+and\s+(\d+)%/i))) return `${m[1]}-${m[2]}% damage: stoke if it's short; no extra fuel, so it stops by ${m[2]}%`;
-      if ((m = n.match(/more than\s+(\d+)%/i))) return `over ${m[1]}% damage: stoke if it stalls short`;
+      if (/total destruction/i.test(n)) return "100% damage";
+      if ((m = n.match(/between\s+(\d+)%\s+and\s+(\d+)%/i))) return `${m[1]}-${m[2]}% damage`;
+      if ((m = n.match(/more than\s+(\d+)%/i))) return `over ${m[1]}% damage`;
       if ((m = n.match(/less than\s+(\d+)%/i))) return `under ${m[1]}% damage: use a slow fuel like Diesel`;
       return null;
     }).find(Boolean);
@@ -3185,7 +3191,7 @@ else (async function main() {
   // thing to do: the best here at your average or above, else what to wait for here, else the best crime elsewhere,
   // else (muted) the best on show. On the hub: the best crime.
   function glance() {
-    btn.classList.toggle("ca-hasupd", updReady());  // (a dot: an update is ready)
+    btn.classList.toggle("ca-hasupd", updShown());  // (a dot: an update is ready, unless you put its notice away)
     const k = tab ? tabKey(tab) : null, { crimes, here, weak, wait, elsewhere, lvl } = plan(k);
     let tier = null, line = "", tip = "", muted = false;
     if (here.length) {

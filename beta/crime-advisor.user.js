@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Crime Advisor ($/nerve)
 // @namespace    ajthesecond.crime-advisor
-// @version      2.3.10
+// @version      2.5.0
 // @description  Grades every option on Torn's crime pages by your own $/nerve (S/A/B/C), with a card per option (odds, top items, arson recipes, disposal method) and your best crimes. Private by default: your data stays in your browser.
 // @author       AJTheSecond [3395781]
 // @homepageURL  https://tornbrain.com/
@@ -227,18 +227,28 @@ const CA = (() => {
   const TOOLS = new Set(["flamethrower", "lighter", "blanket", "sand", "extinguisher"]);  // kept after use: no cost
   const refName = id => REF_NAMES[id] || id.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
   const jobTitle = job => (job.match(/^.* \((.*)\)$/) || [, job])[1];
+  // one step of a recipe as [[resource, qty, optional]], an item listed twice added up ("3 Gasoline + Thermite + 2 Gasoline")
+  function refSteps(a, k) {
+    const out = new Map();
+    for (const x of a[k] || []) {
+      const cur = out.get(x.resourceId), q = x.qty || 1, o = !!x.optional;
+      if (cur) { cur[1] += q; cur[2] = cur[2] && o; } else out.set(x.resourceId, [x.resourceId, q, o]);
+    }
+    return [...out.values()];
+  }
   function community(r, priceByName) {
     if (!r) return null;
-    const a = r.actions || {}, step = k => (a[k] || []).map(x => [x.resourceId, x.qty || 1, !!x.optional]);
-    const [ev, place, ign, stoke, damp] = ["evidence", "place", "ignite", "stoke", "dampen"].map(step);
+    const a = r.actions || {};
+    const [ev, place, ign, stoke] = ["evidence", "place", "ignite", "stoke"].map(k => refSteps(a, k));
     const fmt = xs => xs.map(([i, q]) => q > 1 ? `${q} ${refName(i)}` : refName(i)).join(" + ");
     const steps = [];
     if (ev.length) steps.push(["Evidence", fmt(ev)]);
     if (place.length) steps.push(["Place", fmt(place)]);
     if (ign.length) steps.push(["Ignite", fmt(ign)]);
-    if (stoke.length) steps.push(["Stoke", fmt(stoke) + (a.stokeTime ? ` (${a.stokeTime})` : "") + (stoke.every(x => x[2]) ? " if needed" : "")]);
-    if (damp.length) steps.push(["Dampen", fmt(damp)]);
-    const needed = [...ev, ...place, ...stoke, ...damp].filter(x => !x[2]);
+    // (the Ledger's "optional" stokes aren't: skipped, 13 of 68 of our jobs failed; stoked, 1 of 44)
+    if (stoke.length) steps.push(["Stoke", fmt(stoke) + (a.stokeTime ? ` (${a.stokeTime})` : "") + (stoke.every(x => x[2]) ? ", don't skip it" : "")]);
+    // No dampening: it's a fire set too hot, costs nerve and usually fails anyway. A low target wants a slower fuel.
+    const needed = [...ev, ...place, ...stoke];
     const nerve = 10 + 5 * needed.reduce((s, x) => s + x[1], 0);  // breach 3 + ignite 5 + collect 2, and 5 per other step
     const cost = needed.filter(x => !TOOLS.has(x[0])).reduce((s, [i, q]) => s + (priceByName[refName(i)] || 0) * q, 0);
     const lo = r.payoutMin || 0, hi = r.payoutMax || 0;
@@ -303,6 +313,62 @@ const CA = (() => {
     return `${best} (${n} of ${t.paid} payouts)` + (t.last && t.last !== best ? `; last time: ${t.last}` : "");
   }
   const median = xs => { const s = xs.slice().sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+  // ---- the recipe check: did following the community recipe work? (where the recipes need updating) ----
+  // How a job was run: dampened first (a fire that needed it was set too hot), then short of the recipe's fuel or
+  // evidence, fewer stokes than it says ("optional" ones too), more or other fuel, or followed.
+  function adherence(j, r, names) {
+    if (!r) return null;
+    const a = r.actions || {}, lc = s => (s || "").toLowerCase();
+    if (j.dampens) return "dampened";
+    const placed = {};
+    for (const [i, n] of Object.entries(j.place)) placed[lc(names[i])] = (placed[lc(names[i])] || 0) + n;
+    const want = Object.fromEntries(refSteps(a, "place").filter(([i]) => !TOOLS.has(i)).map(([i, q]) => [lc(refName(i)), q]));
+    const planted = new Set(Object.keys(j.evidence).map(i => lc(names[i])));
+    if (Object.entries(want).some(([k, q]) => (placed[k] || 0) < q) ||
+        refSteps(a, "evidence").some(([i, , o]) => !o && !planted.has(lc(refName(i))))) return "less fuel";
+    if (j.stokes < refSteps(a, "stoke").reduce((s, x) => s + x[1], 0)) return "stoked less";
+    if (Object.keys(placed).some(k => placed[k] > (want[k] || 0))) return "more fuel";
+    return "followed";
+  }
+  // per job title with a recipe: lit jobs (uniques out) that paid or failed, by how they were run, and a flag
+  function recipeCheck(jobs, ref, names) {
+    const out = {};
+    for (const j of jobs) {
+      if (!j.lit || j.unique || (j.state !== "paid" && j.state !== "expired")) continue;
+      const title = jobTitle(j.job), how = adherence(j, ref[title], names);
+      if (!how) continue;
+      const c = out[title] ||= { title, min: ref[title].payoutMin, max: ref[title].payoutMax, how: {}, last: 0 };
+      const g = c.how[how] ||= { n: 0, failed: 0, nerve: 0, net: 0, payouts: [] };
+      g.n++; g.failed += j.state === "expired"; g.nerve += j.nerve; g.net += j.money - j.itemCost;
+      if (j.state === "paid") g.payouts.push(j.money);
+      c.last = Math.max(c.last, j.closed || j.last);
+    }
+    for (const c of Object.values(out)) {
+      for (const g of Object.values(c.how)) {
+        g.per_nerve = g.nerve ? Math.round(g.net / g.nerve) : null;
+        g.median = g.payouts.length ? median(g.payouts) : null;
+        delete g.payouts;
+      }
+      c.flag = checkFlag(c);
+    }
+    return out;
+  }
+  function checkFlag(c) {
+    const f = c.how.followed, rate = g => g.failed / g.n, m = x => Math.round(x).toLocaleString("en-US");
+    if (f && f.n >= 3 && rate(f) >= 0.25) return `the recipe failed ${f.failed} of ${f.n}`;
+    if (f && f.median && c.min && c.min !== c.max && f.n - f.failed >= 3 && f.median < 0.9 * c.min)
+      return `the recipe pays $${m(f.median)}, under its $${m(c.min)}-${m(c.max)}`;
+    if (f && f.n >= 3 && f.per_nerve != null)
+      for (const how of ["more fuel", "less fuel", "stoked less"]) {
+        const g = c.how[how];
+        if (g && g.n >= 3 && rate(g) <= rate(f) && f.per_nerve > 0 && (g.per_nerve || 0) >= 1.15 * f.per_nerve)
+          return `${how} paid more: $${m(g.per_nerve)}/nerve vs the recipe's $${m(f.per_nerve)} (${g.n} jobs)`;
+      }
+    const d = c.how.dampened;
+    if (d && d.n >= 2) return `dampened ${d.n} times: the fire was set too hot`;
+    return null;
+  }
 
   // ---- disposal: which method for which job ----
   // A job pays about the same whichever way it's disposed of, but each method costs fixed nerve and some fail more
@@ -487,6 +553,7 @@ const CA = (() => {
     const finish = t => { t.net = t.money + t.itemValue - t.itemCost; t.per_nerve = ahead(t.net, t.nerve, t); return t; };
     // arson's unique outcomes come on the collect: the whole job is left out of its $/nerve, not just the collect
     const allJobs = arsonJobs(events, price, now, names), arson = new Map(), tend = new Map();
+    const checks = recipeCheck(allJobs, ref, names);  // (all time, like the record)
     for (const j of allJobs) if (j.unique && (j.closed || j.last) >= since && crimes[ARSON]) {
       const t = crimes[ARSON]; t.uniques++; t.uniqueNerve += j.nerve; t.uniqueNet += j.money - j.itemCost;
     }
@@ -532,6 +599,7 @@ const CA = (() => {
                  uniques: a.uniques, uniqueNerve: a.uniqueNerve, uniqueNet: a.uniqueNet,
                  tend: tendHint(t), recipe: topRecipe(t), record: t ? record(t.jobs.slice(-RECORD_JOBS), names) : null,
                  community: community(r, priceByName),
+                 check: checks[jobTitle(a.job)] || null,
                  your_share: r && r.payoutMax && recent.length ? Math.round(100 * median(recent) / r.payoutMax) / 100 : null });
     }
     for (const m of methods.values()) if (m.conversations)
@@ -718,7 +786,7 @@ const CA = (() => {
 if (typeof module !== "undefined" && module.exports) module.exports = CA;  // for tests (node)
 else (async function main() {
   "use strict";
-  const CA_VERSION = "2.3.10";  // (kept in step with @version: Torn PDA doesn't report a script's version)
+  const CA_VERSION = "2.5.0";  // (kept in step with @version: Torn PDA doesn't report a script's version)
   const CA_CHANNEL = "beta";  // (publishing sets "beta" in the beta copy)
   const url = new URL(location.href);
   const onCrimes = url.searchParams.get("sid") === "crimes";
@@ -1764,7 +1832,8 @@ else (async function main() {
   // ---------------- community numbers (opt-in): what players like you earn, from tornbrain.com ----------------
   // Off unless you turn it on. Joining sends your key once to tornbrain.com, which asks Torn whose it is, keeps a
   // scrambled id (so you count once) and drops the key. What's shared, once your whole history is in and at most
-  // daily: per crime option, your tries (rounded down), success rate, $/nerve and skill band. No logs. A number shows
+  // daily: per crime option, your tries (rounded down), success rate, $/nerve and skill band; per arson job, how many
+  // jobs followed the community recipe (or not) and how many failed. No logs. A number shows
   // only when 5 or more players are behind it. Turning it off deletes everything about you there.
   const COMMUNITY = "https://api.tornbrain.com", KIND_OK = /^[A-Za-z0-9 '&().,:/+\-]{1,60}$/;
   const commState = () => get("community", {});  // { token, at: last shared, err }
@@ -1796,8 +1865,12 @@ else (async function main() {
       .slice(0, 400).map(k => ({ c: k.crime_id, k: k.kind, n: k.count, p: Math.round(k.per_nerve),
         s: k.outcomes && Number.isFinite(k.outcomes.success) ? k.outcomes.success : null,
         b: bandOf(skill[CA.slug(CA.NAMES[k.crime_id] || "")]) }));
+    // arson: per job title, how jobs were run against the community recipe and how many failed (counts only), so the
+    // recipes that fail for everyone show up
+    const recipes = summary.all.kinds.filter(k => k.crime_id === 13 && k.check && KIND_OK.test(k.check.title)).slice(0, 300)
+      .map(k => ({ t: k.check.title, h: Object.fromEntries(Object.entries(k.check.how).map(([h, g]) => [h, [g.n, g.failed]])) }));
     try {
-      await commCall("POST", "/v1/contribute", { v: 1, rows });
+      await commCall("POST", "/v1/contribute", { v: 2, rows, recipes });
       set("community", { ...commState(), at: Date.now(), err: "" });
       await commFetch(true);
     } catch (e) {
@@ -1836,7 +1909,7 @@ else (async function main() {
     w.append(lab);
     if (commAsk && !on) {
       const box = $("div", "ca-commask");
-      box.append($("div", "", "Shared with tornbrain.com, per crime option: your tries (rounded down), success rate, $/nerve and skill band. No logs."),
+      box.append($("div", "", "Shared with tornbrain.com, per crime option: your tries (rounded down), success rate, $/nerve and skill band; per arson job, how many of your jobs followed the community recipe and how many failed. No logs."),
         $("div", "", "Your key goes there once so it can ask Torn who you are; it keeps a scrambled id and drops the key."),
         $("div", "", "Numbers show once 5 or more players share. Turn this off any time: everything about you is deleted."));
       const go = $("button", "ca-pbtn", "Join"), no = $("button", "ca-link", "Not now");
@@ -1906,13 +1979,20 @@ else (async function main() {
     box.append(lab, st);
     return box;
   }
+  // The notice can be put away (2.5.0): its x hides it, and the button's dot, until a newer version than that comes
+  // out. Settings still says "Update ready" with its Install link. (Aaron's Torn PDA, 2026-12-20: the beta copy lagged
+  // the public one, so installing it never cleared the notice, and nothing else could.)
+  const updShown = () => updReady() && get("updSkip", "") !== get("updLatest", "");
   function updNotice() {
-    if (!updReady()) return null;
+    if (!updShown()) return null;
     const d = $("div", "ca-upd"), a = $("a", "ca-updgo", "Install");
     a.href = get("updUrl", "https://tornbrain.com/beta/crime-advisor.user.js"); a.target = "_blank"; a.rel = "noopener";
     const n = $("a", "ca-updnote", "what's new");
     n.href = "https://tornbrain.com/#new"; n.target = "_blank"; n.rel = "noopener";
-    d.append($("span", "", `Update ready: ${get("updLatest", "")}`), n, a);
+    const x = $("button", "ca-x", "✕");
+    x.type = "button"; x.title = "Not now: hide this until the next version";
+    x.onclick = e => { e.stopPropagation(); set("updSkip", get("updLatest", "")); glance(); renderPanel(); };
+    d.append($("span", "", `Update ready: ${get("updLatest", "")}`), n, a, x);
     return d;
   }
 
@@ -2372,7 +2452,7 @@ else (async function main() {
     cracking: "Your rig's brute-force strength sets the pace; guess the last letters yourself to save nerve.",
     forgery: "Projects unlock every 25 levels (25, 50, 75). Every step but the last gives the same skill, so level on the projects you critically fail least (Driver's Licenses work all the way). Sell finished documents to the Print Store or to other players, whichever pays more.",
     scamming: "Rotate scam types (repeating one lowers responses) and cash out before suspicion builds.",
-    arson: "Follow the recipe's steps. Accidental and insurance jobs want low suspicion: a Lighter, never the Flamethrower. Highly suspicious ones want Gasoline or Magnesium (the Flamethrower from skill 80).",
+    arson: "Follow the recipe's steps, then let it burn: stoke again only while the fire is still climbing. Accidental and insurance jobs want low-suspicion fuel (Oxygen, Potassium Nitrate, Kerosene). Highly suspicious ones want Gasoline or Magnesium (the Flamethrower from skill 80).",
   };
   // The badge's setting: "always", "until100" (hidden once a crime is done) or "off"; 2.2.24's "hide" checkbox is off
   const skillMode = () => { const m = get("skillBadge", null); return ["always", "until100", "off"].includes(m) ? m : get("hideSkill", false) ? "off" : "always"; };
@@ -2444,14 +2524,14 @@ else (async function main() {
     }
   }
 
-  // A job that must look accidental (an insurance job) fails if it's lit or stoked with the Flamethrower, though the
-  // community recipe often says to: the card's recipe just says Lighter. One that must look highly suspicious is the
-  // other way round: its recipe's Ignite step says Flamethrower (Aaron, 2026-10-18). No warning either way.
-  const ACCIDENT = /accident|insurance/i, SUSPICIOUS = /suspicious/i;
-  // (the Flamethrower is Arson's skill-80 unlock: below that a recipe can't ask for it; Emforus, the Torn wiki)
-  const FT_SKILL = 80, ftOK = () => { const s = values && values.crime_skill && values.crime_skill.arson; return s != null && s >= FT_SKILL; };
-  const flameBanned = (needs, v) => needs.some(n => ACCIDENT.test(n)) && !!v.community &&
-    v.community.steps.some(([k, t]) => /^(Ignite|Stoke)$/.test(k) && /flamethrower/i.test(t));
+  // A job that must look highly suspicious: its recipe's Ignite step says Flamethrower (Aaron, 2026-10-18). An
+  // accidental or insurance job keeps the recipe's own tool (2.5.0; 2.3.x-2.4.x swapped in a Lighter): the Ledger lights
+  // 14 of them with the Flamethrower, and on those Aaron's jobs failed 9 of 234, no more than any other job. What fails
+  // an accidental fire is suspicion, from the fuel (Arson 101: Oxygen, Potassium Nitrate, Kerosene keep it low).
+  const SUSPICIOUS = /suspicious/i;
+  // (the Flamethrower is Arson's skill-80 unlock: below that a recipe can't ask for it; Emforus, the Torn wiki. A skill
+  // not read yet isn't "below 80": the recipe stays as written)
+  const FT_SKILL = 80, ftOK = () => { const s = values && values.crime_skill ? values.crime_skill.arson : null; return s == null || s >= FT_SKILL; };
   // A job's requirements are icons whose labels end in "required"/"requested" (e.g. "Total destruction required"):
   // read them from the job's own row, the largest box around its name that holds no other job's name.
   function requirements(el, byName) {
@@ -2524,9 +2604,7 @@ else (async function main() {
       const rowText = row.textContent || "", pct = +((rowText.match(/(\d{1,3})%/) || [])[1] ?? NaN);
       const short100 = needs.some(n => /total destruction/i.test(n)) && /COLLECT/.test(rowText) && pct < 100;
       const collect = k === "arson" && !short100 && /COLLECT/.test(rowText);  // (Torn's COLLECT button on the job)
-      // (an accidental-fire job: the recipe just says Lighter and the grade is the job's own; no warning, no second
-      // opinion. Aaron, 2026-10-18: "they didn't need the bad advice plus better advice")
-      const lvl = levelOn(k), noFT = flameBanned(needs, v), tier = lvl ? levelTier(v) : tierOf(v, best, short100, false, collect);
+      const lvl = levelOn(k), tier = lvl ? levelTier(v) : tierOf(v, best, short100, false, collect);
       // (Arson only: a fire you can't finish fails; other crimes are a step at a time)
       const need = k !== "arson" || collect || short100 ? null : nerveFor(v), low = !!need && nv != null && need > nv;
       const picker = !!host.closest("button:not(.ca-badge), [class*='dropdown'], [class*='select']");
@@ -2557,7 +2635,7 @@ else (async function main() {
       // (the card's title in full, "Sports Arena: Boxing Clever", as Best here lists it: its place where the name has one)
       const nsl = nameSlot(host, k), place = nsl !== host && ownText(nsl) && ownText(nsl) !== raw ? ownText(nsl) : "";
       const full = place ? `${place}: ${raw}` : raw;
-      b.onclick = e => { e.preventDefault(); e.stopPropagation(); openPop(b, v, needs, short100 ? pct : null, { name: full, tier, best, noFT, wantFT: needs.some(n => SUSPICIOUS.test(n)) && ftOK(), suspicious: needs.some(n => SUSPICIOUS.test(n)), star, need, nv, low }); };
+      b.onclick = e => { e.preventDefault(); e.stopPropagation(); openPop(b, v, needs, short100 ? pct : null, { name: full, tier, best, wantFT: needs.some(n => SUSPICIOUS.test(n)) && ftOK(), suspicious: needs.some(n => SUSPICIOUS.test(n)), star, need, nv, low }); };
       if (slot !== host) host.querySelector(":scope > .ca-chip")?.remove();  // (one chip a row)
       // before Torn's abandon cross where a row has one (Burglary's targets): it grows on hover and pushed the chip
       // out from under the cursor
@@ -2674,7 +2752,7 @@ else (async function main() {
     const reopen = pop && pop.dataset.kind === v.kind;
     closePop();
     if (reopen) return;
-    const { name, tier, best, noFT, wantFT, suspicious, star, need, nv, low } = ctx, avg = values && values.overall, o = v.outcomes;
+    const { name, tier, best, wantFT, suspicious, star, need, nv, low } = ctx, avg = values && values.overall, o = v.outcomes;
     const skNow = ((values && values.crime_skill) || {})[CA.slug(CA.NAMES[v.crime_id] || "")];  // (your skill in this crime)
     pop = $("div", "ca-pop ca-card");
     pop.dataset.kind = v.kind;
@@ -2723,20 +2801,21 @@ else (async function main() {
     // Arson: the recipe is what you act on, so it's on the card (Place / Ignite / Stoke), not behind "More"
     const c = v.community;
     // (below skill 80 there's no Flamethrower: a Lighter fire runs cooler, so on a job with a damage target say so; a
-    // player at 49% on "More than 51% damage" with the recipe's 2 Gasoline and a Lighter, 2026-10-19. An accidental
-    // job's Lighter is the right tool, nothing to add.)
-    const lowFT = !noFT && !ftOK();
-    const steps = c && c.steps ? c.steps.map(([s, t]) => [s, (noFT || !ftOK()) && /^(Ignite|Stoke)$/.test(s) && /flamethrower/i.test(t)
-      ? t.replace(/flamethrower/ig, "Lighter") + (lowFT && s === "Ignite" ? " (Flamethrower from skill 80; the fire runs cooler, so stoke to reach the target)" : "")
+    // player at 49% on "More than 51% damage" with the recipe's 2 Gasoline and a Lighter, 2026-10-19)
+    const steps = c && c.steps ? c.steps.map(([s, t]) => [s, !ftOK() && /^(Ignite|Stoke)$/.test(s) && /flamethrower/i.test(t)
+      ? t.replace(/flamethrower/ig, "Lighter") + (s === "Ignite" ? " (Flamethrower from skill 80; the fire runs cooler, so stoke to reach the target)" : "")
       : wantFT && s === "Ignite" ? "Flamethrower" : t]) : [];
     if (wantFT && steps.length && !steps.some(([s]) => s === "Ignite")) steps.splice(1, 0, ["Ignite", "Flamethrower"]);
-    // the job's damage target as the last step: the recipe is the same for every instance, the requirement isn't
+    // the job's damage target as the last step: the recipe is the same for every instance, the requirement isn't. The
+    // target alone, with no standing "stoke if it's short" (2.5.0; Aaron, 2026-12-20: advice that wants nothing more of
+    // you once the recipe's done shouldn't hang on the card). It invited late stokes: Law Firm's 60-80% job, stoked
+    // again once the fire had stopped climbing, ended at 51% and 53%; a stoke while it still climbed made 65%.
     const dmg = needs.map(n => {
       let m;
-      if (/total destruction/i.test(n)) return "100% damage: stoke until it's all gone";
-      if ((m = n.match(/between\s+(\d+)%\s+and\s+(\d+)%/i))) return `${m[1]}-${m[2]}% damage: stoke if it's short, dampen before ${m[2]}%`;
-      if ((m = n.match(/more than\s+(\d+)%/i))) return `over ${m[1]}% damage: stoke if it stalls short`;
-      if ((m = n.match(/less than\s+(\d+)%/i))) return `under ${m[1]}% damage: dampen before it gets there`;
+      if (/total destruction/i.test(n)) return "100% damage";
+      if ((m = n.match(/between\s+(\d+)%\s+and\s+(\d+)%/i))) return `${m[1]}-${m[2]}% damage`;
+      if ((m = n.match(/more than\s+(\d+)%/i))) return `over ${m[1]}% damage`;
+      if ((m = n.match(/less than\s+(\d+)%/i))) return `under ${m[1]}% damage: use a slow fuel like Diesel`;
       return null;
     }).find(Boolean);
     if (dmg && steps.length) steps.push(["Target", dmg]);
@@ -2768,6 +2847,8 @@ else (async function main() {
     if (star) pill("gold", "\u2605 Unique on offer now", "Torn shows a one-time unique outcome waiting here. It pays once, so it's left out of $/nerve.");
     for (const s of (o && o.seasonal) || []) pill("gold", `${s.event || "Event"}: ${s.item}`, `Drops here only around ${s.event || "its event"} (found ${s.found}\u00d7): left out of $/nerve the rest of the year`);
     if (c && c.min) pill("", `pays ${short(c.min)}\u2013${short(c.max)}`, "What the community recipe pays");
+    const chk = v.check;
+    if (chk && chk.flag) pill("warn", `\u26a0 ${chk.flag}`, "Your record against the community recipe (More: Recipe check)");
     if (o && o.tries) pill("", `${o.tries.toLocaleString()} tries`, o.tries < ENOUGH ? `The odds show after ${ENOUGH} tries` : "Your tries here, from your logs");
     const more = $("button", "ca-dig-btn", "More \u25be"), dig = $("div", "ca-dig");
     more.type = "button";
@@ -2827,6 +2908,12 @@ else (async function main() {
         ["Stoked", stoked], ["Evidence", items(rec.evidence, rec.paid)], ["Dampened", rec.dampened ? of(rec.dampened) : ""]], "ca-kvl"), false,
         "From your logs. The Lighter and Flamethrower are never logged as used, so how a job was lit isn't known, and a stoke with nothing logged was done with one of them.");
     } else if (v.recipe || v.tend) sec("Your record", "", kv([["Recipe", v.recipe], ["Tending", v.tend]], "ca-kvl"));
+    if (chk) {  // every lit job against the recipe: did following it work, and did another way do better?
+      const f = chk.how.followed;
+      sec("Recipe check", f ? `followed ${f.n}\u00d7 \u00b7 failed ${f.failed}` : "never followed", kv(Object.entries(chk.how).map(([h, g]) =>
+        [h[0].toUpperCase() + h.slice(1), `${g.n} job${g.n === 1 ? "" : "s"} \u00b7 ${g.failed ? `${g.failed} failed` : "none failed"}${g.per_nerve != null ? ` \u00b7 ${short(g.per_nerve)}/nerve` : ""}`])),
+        false, "Your lit jobs, all time, by how they were run against the community recipe. Dampened: the fire was set too hot.");
+    }
     if (v.count) sec("History", `${v.count.toLocaleString()} ${v.unit}`, kv([["Each, on average", v.avg_net ? short(v.avg_net) : null],
       ["Paid out", v.win_rate != null ? `${pc(v.win_rate)} of targets` : null],
       ["Share of its top pay", v.your_share != null ? pc(v.your_share) : null]]));
@@ -3104,7 +3191,7 @@ else (async function main() {
   // thing to do: the best here at your average or above, else what to wait for here, else the best crime elsewhere,
   // else (muted) the best on show. On the hub: the best crime.
   function glance() {
-    btn.classList.toggle("ca-hasupd", updReady());  // (a dot: an update is ready)
+    btn.classList.toggle("ca-hasupd", updShown());  // (a dot: an update is ready, unless you put its notice away)
     const k = tab ? tabKey(tab) : null, { crimes, here, weak, wait, elsewhere, lvl } = plan(k);
     let tier = null, line = "", tip = "", muted = false;
     if (here.length) {
