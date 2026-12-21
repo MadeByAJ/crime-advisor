@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Crime Advisor ($/nerve)
 // @namespace    ajthesecond.crime-advisor
-// @version      2.5.0
+// @version      2.6.0
 // @description  Grades every option on Torn's crime pages by your own $/nerve (S/A/B/C), with a card per option (odds, top items, arson recipes, disposal method) and your best crimes. Private by default: your data stays in your browser.
 // @author       AJTheSecond [3395781]
 // @homepageURL  https://tornbrain.com/
@@ -252,7 +252,8 @@ const CA = (() => {
     const nerve = 10 + 5 * needed.reduce((s, x) => s + x[1], 0);  // breach 3 + ignite 5 + collect 2, and 5 per other step
     const cost = needed.filter(x => !TOOLS.has(x[0])).reduce((s, [i, q]) => s + (priceByName[refName(i)] || 0) * q, 0);
     const lo = r.payoutMin || 0, hi = r.payoutMax || 0;
-    return { steps, min: lo, max: hi, nerve, cost: Math.round(cost), per_nerve: hi ? Math.round(((lo + hi) / 2 - cost) / nerve) : null };
+    return { steps, min: lo, max: hi, nerve, cost: Math.round(cost), per_nerve: hi ? Math.round(((lo + hi) / 2 - cost) / nerve) : null,
+             stoke_time: stoke.length ? a.stokeTime || null : null };  // ("early", "late", "24s", "98%": the fire timer's)
   }
 
   function recipe(j, names) {
@@ -779,14 +780,91 @@ const CA = (() => {
     return out.map(({ m, ...x }) => x);
   }
 
+  // ---- a live fire (2.6.0): the timer over a burning Arson job's grade, from the page's burn % ----
+  // Destruction climbs at a steady rate until it meets the fire's intensity, then stops (Arson 101). In Aaron's 174
+  // recorded fires (2026-12-21) a fire that has slowed to under half its best rate adds a few points at most (median
+  // under 5), so one that slows well short of its minimum ends short, and a stoke then is what saves it. Replayed over
+  // all 174 (parity/fire_replay.js): "on target" 47 times, never wrong; "stoke now" on 4 of the 6 that ended short (at
+  // 33-43 s on Law Firm's two 60-80% failures, stoked at 61-91 s and ending 51% and 53%; the other 2 were total
+  // destruction, still climbing when they froze), and once on one that made it anyway (41% of 40).
+  // The Ledger's stoke times: "early" (Aaron's paid jobs stoked at a median 2 s), "late" (paid: a median 57 s; the
+  // failures were stoked at 35 s, too soon), "24s", "98%". Late means once it slows.
+  const FIRE_WIN = 10, FIRE_SPAN = 6, FIRE_SLOW = 0.5, FIRE_PEAK = 0.5, FIRE_SHORT = 5, FIRE_EARLY = 15;
+  function fireTarget(needs) {  // the job's damage target from its requirements: {lo, hi} (either may be null)
+    let lo = null, hi = null, m;
+    for (const n of needs || []) {
+      if (/total destruction/i.test(n)) { lo = 100; hi = 100; }
+      if ((m = n.match(/between\s+(\d+)%\s+and\s+(\d+)%/i))) { lo = +m[1]; hi = +m[2]; }
+      if ((m = n.match(/(?:more than|at least)\s+(\d+)%/i))) lo = +m[1];
+      if ((m = n.match(/less than\s+(\d+)%/i))) hi = +m[1];
+    }
+    return { lo, hi };
+  }
+  function fireRate(f, t) {  // %/s over the last 6-10 s, or null while there's too little to say
+    let a = null;
+    for (let i = f.pts.length - 1; i >= 0 && t - f.pts[i][0] <= FIRE_WIN; i--) a = f.pts[i];
+    const b = f.pts[f.pts.length - 1];
+    return a && b[0] - a[0] >= FIRE_SPAN ? (b[1] - a[1]) / (b[0] - a[0]) : null;
+  }
+  // A reading (t in seconds; action: the job's button, STOKE or DAMPEN while it burns). f: {t0, pts: []}, and this
+  // keeps f.r (the rate), f.peak, f.slow (under half the peak for 3 s or more: one slow reading flickered) and f.hot.
+  function fireAdd(f, t, pct, action) {
+    const last = f.pts[f.pts.length - 1];
+    if (last && pct === 0 && last[1] > 0) return;  // (the page redraws at 0% about once a minute: not a reading)
+    if (last && t - last[0] < 0.9) return;
+    f.pts.push([t, pct]);
+    if (f.pts.length > 400) f.pts.splice(0, f.pts.length - 400);
+    const r = f.r = fireRate(f, t);
+    if (r != null) f.peak = Math.max(f.peak || 0, r);
+    const raw = r != null && (f.peak || 0) >= FIRE_PEAK && r < FIRE_SLOW * f.peak;
+    f.slowAt = raw ? (f.slowAt ?? t) : null;
+    f.slow = raw && t - f.slowAt >= 3;
+    if (f.alarm && r != null && r >= 0.7 * f.peak) f.alarm = false;  // (it picked up again: stoked)
+    // Torn's own button says DAMPEN on a fire burning hot: at 100%, and on the one fire in 174 that overshot its
+    // range from below it (Law Firm, 2 Gasoline: DAMPEN from 43%, ended 93% of 60-80%). No stoke then.
+    f.hot = /^dampen$/i.test(action || "");
+  }
+  // What the timer says now: {kind, text, note}. kind: "stoke" (act now), "wait" (the recipe's stoke is coming),
+  // "ok" (on target: leave it), "hot" (burning hot: no stoke), "over" (past its maximum: said, not advised on),
+  // "burn" (climbing), "still" (stopped). No dampening advice (Aaron, 2026-10-29), and nothing standing: each call
+  // comes from the fire as it is.
+  function fireCall(f, needs, stokeTime, t) {
+    const age = t - f.t0, p = f.pts.length ? f.pts[f.pts.length - 1][1] : 0, r = f.r;
+    const { lo, hi } = fireTarget(needs), st = String(stokeTime || "").trim().toLowerCase();
+    const at = /^\d+s$/.test(st) ? parseInt(st, 10) : null, atPct = /^\d+%$/.test(st) ? parseInt(st, 10) : null;
+    const need = lo == null ? "" : lo >= 100 ? "needs 100%" : hi != null ? `needs ${lo}-${hi}%` : `needs ${lo}%`;
+    const inside = (lo == null || p >= lo) && (hi == null || p <= hi);
+    if (hi != null && p > hi && lo !== 100) return { kind: "over", text: `${p}%`, note: `over ${hi}%` };
+    if (f.hot) return { kind: "hot", text: `${p}%`, note: p >= 100 ? "100%: leave it" : "burning hot: no stoke" };
+    // short: slowed well under the minimum (held until it climbs again, or gets there; 8 s after your stoke, quiet
+    // while it takes hold)
+    if (lo != null && (lo >= 100 ? p < 100 : p + FIRE_SHORT < lo) && (f.slow || f.alarm) && !(f.stoked && t - f.stoked < 8)) {
+      f.alarm = true;
+      return { kind: "stoke", text: "Stoke now", note: `${p}%, ${need}` };
+    }
+    f.alarm = false;
+    // the recipe's own stoke, until you've stoked (f.stoked: your click on Torn's STOKE, seen, never made). Not on a
+    // fire first seen already burning: its lit time is a guess from the % (one that has slowed reads short: 33 s for 44)
+    const due = !f.stoked, timed = due && !f.est;
+    if (timed && st === "early" && age < FIRE_EARLY) return { kind: "stoke", text: "Stoke now", note: "the recipe's early stoke" };
+    if (timed && at != null && age < at - 2) return { kind: "wait", text: `Stoke in ${Math.ceil(at - 2 - age)}s`, note: `${p}%` };
+    if (timed && at != null && age < at + 10) return { kind: "stoke", text: "Stoke now", note: `the recipe's stoke at ${at}s` };
+    if (due && atPct != null && p >= atPct - 1 && p < 100) return { kind: "stoke", text: "Stoke now", note: `the recipe's stoke at ${atPct}%` };
+    if (f.slow && st === "late" && !(lo != null && inside) && (hi == null || p + 10 < hi))
+      return { kind: "stoke", text: "Stoke now", note: `the recipe's late stoke${need ? `, ${need}` : ""}` };
+    if (f.slow && (lo != null || hi != null) && inside) return { kind: "ok", text: "On target", note: `${p}%, leave it` };
+    if (f.slow || (r != null && r < 0.1)) return { kind: "still", text: `${p}%`, note: need || "stopped climbing" };
+    return { kind: "burn", text: `${p}%`, note: need ? `\u2191 ${need}` : "\u2191 climbing" };
+  }
+
   return { classify, load, arsonJobs, scamConversations, community, report, pageValues, jobTitle, slug, NAMES, disposalMethods,
-           outcomes, leaders, SCOUT_ANY, gkey, uniqueStatus };
+           outcomes, leaders, SCOUT_ANY, gkey, uniqueStatus, fireTarget, fireAdd, fireRate, fireCall };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = CA;  // for tests (node)
 else (async function main() {
   "use strict";
-  const CA_VERSION = "2.5.0";  // (kept in step with @version: Torn PDA doesn't report a script's version)
+  const CA_VERSION = "2.6.0";  // (kept in step with @version: Torn PDA doesn't report a script's version)
   const CA_CHANNEL = "beta";  // (publishing sets "beta" in the beta copy)
   const url = new URL(location.href);
   const onCrimes = url.searchParams.get("sid") === "crimes";
@@ -1305,6 +1383,21 @@ else (async function main() {
     .ca-flash{animation:caflash 1.6s ease-out 2}
     @keyframes caflash{0%{box-shadow:inset 0 0 0 2px #9cc8ff,0 0 0 2px #9cc8ff;background-color:rgba(156,200,255,.16)}100%{box-shadow:none;background-color:transparent}}
     @media (prefers-reduced-motion:reduce){.ca-dig .ca-car2{transition:none}.ca-flash{animation-duration:.01s}}
+    .ca-fire{position:fixed;z-index:99990;pointer-events:none;display:flex;align-items:baseline;gap:6px;max-width:min(240px,70vw);padding:4px 9px;
+      border-radius:999px;background:#232321;color:#f3f3f1;box-shadow:0 0 0 1px #3a3a37,0 3px 10px rgba(0,0,0,.45);font:600 11px/1.25 system-ui,sans-serif;
+      white-space:nowrap;animation:carise .35s cubic-bezier(.2,.9,.3,1.3) both}
+    .ca-fire::after{content:"";position:absolute;left:var(--ca-tail,50%);bottom:-4px;width:8px;height:8px;margin-left:-4px;background:inherit;transform:rotate(45deg);
+      box-shadow:1px 1px 0 0 #3a3a37}
+    .ca-fire .ca-ft{font-variant-numeric:tabular-nums;color:#a9a89f}.ca-fire .ca-fw{font-weight:800}.ca-fire .ca-fn{font-weight:500;color:#c3c2b7;overflow:hidden;text-overflow:ellipsis}
+    .ca-fire.stoke{background:#e5534b;color:#fff;animation:carise .35s cubic-bezier(.2,.9,.3,1.3) both,capulse 1.1s ease-in-out .35s infinite}
+    .ca-fire.stoke .ca-ft,.ca-fire.stoke .ca-fn{color:#ffe1de}
+    .ca-fire.ok{background:#2fbf71;color:#04210f}.ca-fire.ok .ca-ft,.ca-fire.ok .ca-fn{color:#0d3d22}
+    .ca-fire.wait{box-shadow:0 0 0 1.5px #e3b341,0 3px 10px rgba(0,0,0,.45)}.ca-fire.wait .ca-fw{color:#e3b341}
+    .ca-fire.hot{background:#5a4712;color:#ffe9a8}.ca-fire.hot .ca-ft,.ca-fire.hot .ca-fn{color:#e8d89a}
+    .ca-fire.over{box-shadow:0 0 0 1.5px #e5534b,0 3px 10px rgba(0,0,0,.45)}.ca-fire.over .ca-fw{color:#ff8a82}
+    @keyframes carise{0%{opacity:0;transform:translateY(10px) scale(.7)}100%{opacity:1;transform:none}}
+    @keyframes capulse{0%,100%{box-shadow:0 0 0 1px #e5534b,0 0 0 0 rgba(229,83,75,.55)}50%{box-shadow:0 0 0 1px #e5534b,0 0 0 7px rgba(229,83,75,0)}}
+    @media (prefers-reduced-motion:reduce){.ca-fire,.ca-fire.stoke{animation:none}}
     /* Torn's own stylesheet (dark mode tables, headings) wins otherwise: pin what matters */
     .ca-panel td{color:#f3f3f1!important;background:none!important;font-size:13px!important}
     .ca-panel th,.ca-panel .ca-muted,.ca-panel .ca-sec{color:#8f8e86!important}
@@ -2042,7 +2135,7 @@ else (async function main() {
   // ---------------- the crime pages: a grade chip per option, a card behind it ----------------
   // Crime Advisor's own additions: the page watcher and the readers skip them, so a chip going in or changing doesn't
   // look like Torn redrawing its page. TornBrain's (for a player running both) are skipped by the readers too.
-  const OURS = ".ca-badge, .ca-pop, .ca-mdot, .ca-panel, .ca-btn, .ca-tip";
+  const OURS = ".ca-badge, .ca-pop, .ca-mdot, .ca-panel, .ca-btn, .ca-tip, .ca-fire";
   const SKIP = OURS + ", .tb-sb, .tb-badge, .tb-pb, .tb-pop, .tb-choices, .tb-mdot, .tb-uqstar";
   const ownMutation = m => !!(m.target.nodeType === 1 ? m.target : m.target.parentElement)?.closest?.(SKIP) ||
     (m.addedNodes.length + m.removedNodes.length > 0 && [...m.addedNodes, ...m.removedNodes].every(n => n.nodeType === 1 && n.matches(SKIP)));
@@ -2653,6 +2746,7 @@ else (async function main() {
       if (picker) pickRight(b, host);
       if ((picker || tight) && !phone) [0, 450, 1200].forEach(ms => setTimeout(() => fitChip(b), ms));
       chipV.set(b, v);
+      if (k === "arson") fireRows.set(b, { row, needs, name: full, v });
       if (v.methods) markMethods(row, v);
     }
     if (k === "burglary") anyChips(root, k);
@@ -2673,6 +2767,101 @@ else (async function main() {
       .sort((a, b) => levelOn(k) ? levelScore(a.v) - levelScore(b.v) || b.pn - a.pn : b.pn - a.pn);
     noteSeen(k);
   }
+  // ---- the fire timer (2.6.0; Aaron, 2026-12-21: "a timer that bubbles up from the crime advisor score") ----
+  // Each second on Arson, a job whose button reads STOKE or DAMPEN (or IGNITE above 0%) is a live fire: the seconds
+  // since it was lit, its %, and what it needs now (CA.fireCall) go in a bubble rising out of its grade. The bubble
+  // never takes a tap (it can sit over Torn's buttons) and goes when the fire's out (COLLECT). Read-only: your own
+  // click on Torn's STOKE is noticed, so the recipe's "stoke now" stops asking; nothing is ever clicked for you.
+  const fireRows = new WeakMap(), FIRES = new Map(), FIRE_KEEP = 900;  // (a lit time is kept 15 min, for a reload)
+  const FIRE_ACTION = /^(stoke|dampen|ignite|collect|place|plant|inquire|breach)$/i;
+  function rowFire(row) {  // the job's burn % and the action its button offers, from Torn's own text ("53%", "STOKE")
+    let pct = null;
+    for (const e of row.querySelectorAll("*")) {  // (an element's whole text: "53%" may be "53" in a span, then "%")
+      const s = (e.textContent || "").trim();
+      if (!s || s.length > 12 || e.closest(SKIP)) continue;
+      if (pct == null) { const m = s.match(/^(\d{1,3})\s*%$/); if (m) pct = +m[1]; }
+      else if (FIRE_ACTION.test(s)) return { pct, action: s.toUpperCase() };
+    }
+    return { pct, action: null };
+  }
+  const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  const keptFires = now => Object.fromEntries(Object.entries(get("fires", {})).filter(([, x]) => x && now - x.t0 < FIRE_KEEP));
+  function endFire(name) {
+    const f = FIRES.get(name);
+    if (f && f.el) f.el.remove();
+    FIRES.delete(name);
+    const kept = keptFires(Date.now() / 1000);
+    if (name in kept) { delete kept[name]; set("fires", kept); }
+  }
+  function placeFire(f) {  // over its grade, the tail pointing at it; out of sight with it
+    const el = f.el, r = f.chip && f.chip.isConnected ? f.chip.getBoundingClientRect() : null;
+    const show = !!r && r.width > 0 && r.bottom > 0 && r.top < innerHeight && f.on;
+    el.style.display = show ? "" : "none";
+    if (!show) return;
+    const w = el.offsetWidth, h = el.offsetHeight, cx = r.left + r.width / 2;
+    const left = Math.max(4, Math.min(innerWidth - w - 4, cx - w / 2));
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(Math.max(2, r.top - h - 7))}px`;
+    el.style.setProperty("--ca-tail", `${Math.round(Math.max(10, Math.min(w - 10, cx - left)))}px`);
+  }
+  function drawFire(name, f, c, now) {
+    if (!f.el || !f.el.isConnected) {
+      f.el = $("div", "ca-fire");
+      f.el.setAttribute("role", "status");
+      f.el.append($("span", "ca-ft"), $("span", "ca-fw"), $("span", "ca-fn"));
+      body.append(f.el);
+    }
+    const [ft, fw, fn] = f.el.children, t = `${f.est ? "~" : ""}${mmss(Math.max(0, now - f.t0))}`;
+    if (ft.textContent !== t) ft.textContent = t;
+    if (fw.textContent !== c.text) fw.textContent = c.text;
+    if (fn.textContent !== c.note) fn.textContent = c.note;
+    if (f.el.className !== `ca-fire ${c.kind}`) {
+      f.el.className = `ca-fire ${c.kind}`;
+      f.el.setAttribute("aria-label", `${name}: ${c.text}, ${c.note}`);
+    }
+    placeFire(f);
+  }
+  function fireTick() {
+    const on = tabKey(tab) === "arson" && document.visibilityState !== "hidden", now = Date.now() / 1000;
+    for (const f of FIRES.values()) f.on = false;
+    if (on) for (const chip of crimeRoot().querySelectorAll(".ca-chip")) {
+      const fr = fireRows.get(chip);
+      if (!fr || !fr.row.isConnected) continue;
+      if (!FIRES.has(fr.name) && !/stoke|dampen|ignite/i.test(fr.row.textContent || "")) continue;  // (a job on offer)
+      const { pct, action } = rowFire(fr.row);
+      const live = pct != null && !!action && (/^(STOKE|DAMPEN)$/.test(action) || (action === "IGNITE" && pct > 0));
+      if (!live) { if (FIRES.has(fr.name) && action) endFire(fr.name); continue; }
+      let f = FIRES.get(fr.name);
+      if (!f) {  // first seen burning: lit about pct/1.2 s ago (a fresh fire climbs ~1.2%/s), or when a reload last saw it
+        const kept = keptFires(now), was = kept[fr.name];
+        f = was ? { t0: was.t0, est: was.est, pts: [] } : { t0: now - pct / 1.2, est: pct > 3, pts: [] };
+        if (!was) set("fires", { ...kept, [fr.name]: { t0: f.t0, est: f.est } });
+        FIRES.set(fr.name, f);
+      }
+      Object.assign(f, { row: fr.row, chip, on: true, seen: now });
+      CA.fireAdd(f, now, pct, action);
+      drawFire(fr.name, f, CA.fireCall(f, fr.needs, fr.v.community && fr.v.community.stoke_time, now), now);
+    }
+    for (const [name, f] of FIRES) {
+      if (f.on) continue;
+      if (f.el) placeFire(f);  // (off the page or another tab: hidden, kept a while for coming back)
+      if (now - f.seen > 120) { if (f.el) f.el.remove(); FIRES.delete(name); }
+    }
+  }
+  let firePlacing = false;
+  addEventListener("scroll", () => {
+    if (firePlacing || !FIRES.size) return;
+    firePlacing = true;
+    requestAnimationFrame(() => { firePlacing = false; FIRES.forEach(f => { if (f.el) placeFire(f); }); });
+  }, { passive: true, capture: true });
+  // your click on a burning job's STOKE: seen, not made (the recipe's timed stoke is done; a short fire gets 8 s to show it)
+  document.addEventListener("click", e => {
+    if (!FIRES.size) return;
+    const b = e.target && e.target.closest ? e.target.closest("button, [role='button']") : null;
+    if (!b || b.closest(SKIP) || !/^\s*stoke/i.test(b.textContent || "")) return;
+    for (const f of FIRES.values()) if (f.row && f.row.contains(b)) { f.stoked = Date.now() / 1000; f.alarm = false; }
+  }, true);
+
   // Options as they first show on their page: one that appears for the first time (unlocked as your skill rose, or a
   // burglary target first scouted) is "Just unlocked" for 3 days. The first look at a crime marks what's there as known.
   // (Aaron, 2026-10-18: the guide's estimates apply directly to options unlocked while levelling.)
@@ -3227,10 +3416,10 @@ else (async function main() {
   // ---- watching the page: Torn switches crimes without a page load. The chips go on as soon as a crime's names are
   // on the page; its text is kept (in this browser) once it has shown for 1.5 s, then at most every 20 s while it changes.
   function pageText(root) {  // the page's own text, without ours
-    const ours = [...root.querySelectorAll(OURS)];
+    const ours = [...root.querySelectorAll(OURS)], was = ours.map(b => b.style.display);  // (a fire's bubble may be hidden)
     ours.forEach(b => { b.style.display = "none"; });
     const text = (root.innerText || "").replace(/[ \t]+/g, " ").slice(0, 60000);
-    ours.forEach(b => { b.style.display = ""; });
+    ours.forEach((b, i) => { b.style.display = was[i]; });
     return text;
   }
   let looking = null;
@@ -3347,6 +3536,7 @@ else (async function main() {
       new MutationObserver(muts => { if (!muts.every(ownMutation)) schedule(); }).observe(body, { childList: true, subtree: true });
       addEventListener("hashchange", schedule);
       setInterval(seenTick, 1000);
+      setInterval(fireTick, 1000);
       setInterval(() => sync(renderPanel).then(recompute), 5 * 60000);  // new logs every 5 minutes while Torn is open
       schedule();
     }
