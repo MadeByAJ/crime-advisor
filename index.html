@@ -149,7 +149,7 @@ footer{font-size:14px;color:var(--muted);display:grid;gap:6px}
     <div class="eyebrow">Torn userscript &middot; Tampermonkey &middot; Torn PDA</div>
     <h1>Crime Advisor</h1>
     <p class="lede">Every option on Torn's Crimes pages, graded against your own average $/nerve. Worked out from your own crime logs, in your browser.</p>
-    <div class="meta"><span>v2.7.0</span><span>Read-only</span><span>Your data stays in your browser</span></div>
+    <div class="meta"><span>v2.8.0</span><span>Read-only</span><span>Your data stays in your browser</span></div>
     <p class="forum"><a href="https://www.torn.com/forums.php#/p=threads&amp;f=67&amp;t=16612693&amp;b=0&amp;a=0" target="_blank" rel="noopener"><b>Finding it useful? Like the thread on Torn's forums</b><span>A like or a comment keeps it in view for other players &#8599;</span></a></p>
   </header>
 
@@ -226,6 +226,7 @@ footer{font-size:14px;color:var(--muted);display:grid;gap:6px}
         <tr><th scope="row">Community numbers (2.2)</th><td>Opt in to see what players at your skill earn per option. Off by default; see <a href="#community">how it works</a>.</td></tr>
         <tr><th scope="row">Options you haven't tried (2.2.20)</th><td>Get a starting estimate from Emforus's Crime Profitability Index (marked ~), so they can be graded and show up in Best crimes. Your own tries take over as they add up. A newly unlocked option is marked <b>Just unlocked</b>.</td></tr>
         <tr><th scope="row">Arson recipe check (2.4)</th><td>Each arson card's <b>More</b> shows how your jobs went against the community recipe: followed, more or less fuel, fewer stokes, or dampened, and how many failed. A warning shows when the recipe keeps failing for you or another way pays more. The Ledger's "optional" stokes now say <b>don't skip it</b> (skipping one failed about 1 in 5), and a low damage target gets a slow fuel like Diesel.</td></tr>
+        <tr><th scope="row">Disposal methods from everyone (2.8)</th><td>With community numbers on, each disposal job's methods are shared as options of their own (your tries, success rate and $/nerve per method, rounded like the rest). Where 5 or more players have run a method, what they got starts that method's odds and $/nerve, in place of the 2024 chart and the Profitability Index, and the ring moves to the method that pays best for everyone; your own record still takes over as it builds. (Disposal jobs don't repeat within a day the way fires do, so there's nothing to pool per day: the method is what pools.)</td></tr>
         <tr><th scope="row">Where a fire ends (2.7)</th><td>With the same fuel, a job's fire burns the same way each time, and everyone gets the same jobs each day. The fire timer now keeps each fire it watches, and where your own fires of a job (or, with community numbers on, today's or the community's) all ended in the same place, it says so from the start: <b>Ends ~28%</b> in green when that's on target, <b>Stoke now</b> while the fire is fresh when they all fell short unstoked, <b>Ends ~93%</b> when they all went over. Sharing your fires is part of community numbers (players who joined before are asked once, and there's a switch). Jobs whose names have a %, ! or ? are now shared too.</td></tr>
         <tr><th scope="row">Fire timer (2.6)</th><td>While a job burns, a timer rises out of its grade: seconds since you lit it, its damage, and what it needs now. It counts down to a recipe's timed stoke, turns red with <b>Stoke now</b> as soon as the fire slows well short of its target, and green with <b>On target</b> when it settles where it should. When Torn's button reads Dampen the fire is hot, so it says no stoke. It only reads the page: your own click on Stoke is noticed, never made for you.</td></tr>
         <tr><th scope="row">Arson (2.5)</th><td>Accidental and insurance jobs keep the recipe's Flamethrower: it doesn't fail them, the fuel's suspicion does (2.3 and 2.4 swapped in a Lighter). A damage target shows as the target alone; follow the recipe and let it burn. The update notice has an &#x2715; to put it away until the next version.</td></tr>
@@ -253,11 +254,11 @@ footer{font-size:14px;color:var(--muted);display:grid;gap:6px}
         <p>Tampermonkey opens its install page: press <b>Install</b>. Installed this way it keeps itself up to date.</p>
         <p class="note">If the button only shows the code, copy it from the box below instead: in Tampermonkey choose <b>Create a new script</b>, select everything in the editor, paste over it, and save with <kbd>Ctrl</kbd>+<kbd>S</kbd>.</p>
         <div class="script">
-          <div class="script-bar"><span>crime-advisor.user.js &middot; 3762 lines</span><span id="copy-note" aria-live="polite"></span><button class="btn" id="copy" type="button">Copy script</button></div>
+          <div class="script-bar"><span>crime-advisor.user.js &middot; 3788 lines</span><span id="copy-note" aria-live="polite"></span><button class="btn" id="copy" type="button">Copy script</button></div>
           <textarea id="src" readonly spellcheck="false" aria-label="Crime Advisor script">// ==UserScript==
 // @name         Crime Advisor ($/nerve)
 // @namespace    ajthesecond.crime-advisor
-// @version      2.7.0
+// @version      2.8.0
 // @description  Grades every option on Torn's crime pages by your own $/nerve (S/A/B/C), with a card per option (odds, top items, arson recipes, disposal method) and your best crimes. Private by default: your data stays in your browser.
 // @author       AJTheSecond [3395781]
 // @homepageURL  https://tornbrain.com/
@@ -656,7 +657,12 @@ const CA = (() =&gt; {
     "vehicle": [-3275, null, 1409, 1115, null], "document": [1293, 1111, 933, 0, -6360],
     "building debris": [1288, 785, null, 731, null], "broken appliance": [651, 429, null, 363, -6360],
     "old furniture": [423, 258, 247, 208, -6360], "general waste": [298, 244, 150, 120, -6360] };
-  function disposalMethods(job, stats) {
+  // 2.8.0 (Aaron, 2026-12-21: "do the same for disposal"): where 5 or more community players have run a job's method
+  // (comm: {"&lt;job&gt;: &lt;method&gt;": {n, s, p}}, their success rate and $/nerve), that starts the method in place of the 2024
+  // chart and the guide, counted as CHART_WEIGHT tries as they were; your own record still takes over. (A day's jobs
+  // don't repeat the way its fires do: in Aaron's 1,123 disposals, two tries of one job and method the same day agree
+  // 81% of the time, 80% by chance, and a day's pay spreads about as much as a month's.)
+  function disposalMethods(job, stats, comm = null) {
     const key = job.toLowerCase().replace(/s$/, "");
     const chart = (DISPOSAL_CHART[key] || DISPOSAL_CHART[job.toLowerCase()] || "? ? ? ? ?").split(" ");
     const guide = DISPOSAL_GUIDE[key] || DISPOSAL_GUIDE[job.toLowerCase()] || [null, null, null, null, null];
@@ -666,17 +672,18 @@ const CA = (() =&gt; {
     let pn;
     const methods = DISPOSAL_METHODS.map((m, i) =&gt; {
       const t = stats[m] || {}, n = t.attempts || 0, ok = t.success || 0, c = chart[i] || "?";
-      const rating = c.replace("*", ""), star = c.endsWith("*");
-      if (rating === "-" &amp;&amp; !n) return { method: m, rating, star: false, available: false };
-      const prior = CHART_ODDS[rating];
+      const rating = c.replace("*", ""), star = c.endsWith("*"), cm = comm &amp;&amp; comm[`${job}: ${m}`];
+      if (rating === "-" &amp;&amp; !n &amp;&amp; !cm) return { method: m, rating, star: false, available: false };
+      const prior = cm &amp;&amp; cm.s != null ? cm.s : CHART_ODDS[rating];
       const p = prior != null ? (ok + CHART_WEIGHT * prior) / (n + CHART_WEIGHT) : n ? ok / n : null;
       const nerve = n ? t.nerve / n : DISPOSAL_NERVE[m], cost = n ? t.itemCost / n : 0;
       let ev = p != null &amp;&amp; pay != null ? (p * pay - cost) / nerve : null;
-      const g = guide[i];
-      if (g != null) ev = n &amp;&amp; ev != null ? (n * ev + CHART_WEIGHT * g) / (n + CHART_WEIGHT) : g;  // (the guide's, as CHART_WEIGHT tries)
-      return { method: m, rating, star, available: true, tries: n, ok, guide: g, crits: t.crit || 0, p: p != null ? Math.round(p * 1000) / 1000 : null,
+      const g = cm &amp;&amp; cm.p != null ? cm.p : guide[i];
+      if (g != null) ev = n &amp;&amp; ev != null ? (n * ev + CHART_WEIGHT * g) / (n + CHART_WEIGHT) : g;  // (the community's or the guide's, as CHART_WEIGHT tries)
+      return { method: m, rating, star, available: true, tries: n, ok, guide: guide[i], crits: t.crit || 0, p: p != null ? Math.round(p * 1000) / 1000 : null,
                nerve: Math.round(nerve * 10) / 10, ev: ev != null ? Math.round(ev) : null,
-               per_nerve: n &amp;&amp; (pn = ahead(t.money + t.itemValue - t.itemCost, t.nerve, t)) != null ? Math.round(pn) : null };
+               per_nerve: n &amp;&amp; (pn = ahead(t.money + t.itemValue - t.itemCost, t.nerve, t)) != null ? Math.round(pn) : null,
+               ...(cm ? { comm: { n: cm.n, s: cm.s, p: cm.p, skill: !!cm.skill } } : {}) };
     });
     const live = methods.filter(m =&gt; m.available &amp;&amp; m.p != null);
     const score = m =&gt; m.ev != null ? m.ev : m.p / m.nerve;  // same pay whichever way: odds per nerve
@@ -733,7 +740,7 @@ const CA = (() =&gt; {
     return Math.abs(now * 1000 - at) &lt;= 2.5 * DAY * 1000;
   };
   // The whole picture: $/nerve per crime and per kind (job, scam type, spot...), all costs in.
-  function report(rows, { price = {}, names = {}, ref = {}, priceByName = {}, days = null, now = Date.now() / 1000 } = {}) {
+  function report(rows, { price = {}, names = {}, ref = {}, priceByName = {}, days = null, now = Date.now() / 1000, comm = null } = {}) {
     const since = days ? now - days * DAY : 0, events = load(rows);
     const blank = () =&gt; ({ attempts: 0, nerve: 0, success: 0, fail: 0, crit: 0, money: 0, itemValue: 0, itemCost: 0, uniques: 0, uniqueNerve: 0, uniqueNet: 0,
                            seasonal: 0, seasonNerve: 0, seasonNet: 0 });
@@ -869,7 +876,7 @@ const CA = (() =&gt; {
                     seasonal: v.seasonal, seasonNerve: v.seasonNerve, seasonNet: v.seasonNet, outcomes: outcomes(v, haul.get(k), price, names) };
       if (c === DISPOSAL) {  // which method to use for this job: the choice the page asks you to make
         const stats = Object.fromEntries([...how].filter(([hk]) =&gt; hk.slice(0, hk.lastIndexOf("|")) === kind).map(([hk, t]) =&gt; [hk.slice(hk.lastIndexOf("|") + 1), t]));
-        Object.assign(row, disposalMethods(kind, stats));
+        Object.assign(row, disposalMethods(kind, stats, comm));
       }
       if (c === FORGERY) row.level = levelling(lvlSteps.get(kind));
       out.push(row); }
@@ -1218,7 +1225,7 @@ const CA = (() =&gt; {
 if (typeof module !== "undefined" &amp;&amp; module.exports) module.exports = CA;  // for tests (node)
 else (async function main() {
   "use strict";
-  const CA_VERSION = "2.7.0";  // (kept in step with @version: Torn PDA doesn't report a script's version)
+  const CA_VERSION = "2.8.0";  // (kept in step with @version: Torn PDA doesn't report a script's version)
   const CA_CHANNEL = "public";  // (publishing sets "beta" in the beta copy)
   const url = new URL(location.href);
   const onCrimes = url.searchParams.get("sid") === "crimes";
@@ -1550,7 +1557,7 @@ else (async function main() {
     const [prices, ref] = await Promise.all([rows.length ? refreshPrices(rows) : get("prices", { at: 0, byId: {} }), refreshRef()]);
     const price = {}, names = {}, priceByName = {};
     for (const [id, [n, p]] of Object.entries(prices.byId || {})) { price[id] = p; names[id] = n; priceByName[n] = p; }
-    const opts = { price, names, ref: ref.byTitle || {}, priceByName };
+    const opts = { price, names, ref: ref.byTitle || {}, priceByName, comm: commDisposal() };
     const all = CA.report(rows, opts);
     // (seen: each crime page's text as you last saw it, so "Best crimes" only names what was on offer)
     values = CA.pageValues(all, opts.ref, priceByName, get("seen", {}));
@@ -2314,10 +2321,15 @@ else (async function main() {
     if (!c.token || !summary || !get("sync", {}).done) return;
     if (!force &amp;&amp; Date.now() - (c.at || 0) &lt; 86400000) return;
     const skill = summary.all.skill || {};
+    // disposal (2.8.0): each job's methods too, as "&lt;job&gt;: &lt;method&gt;", so everyone's results can pick the method
+    const disp = summary.all.kinds.filter(k =&gt; k.crime_id === 9 &amp;&amp; k.methods).flatMap(k =&gt; k.methods
+      .filter(m =&gt; m.available &amp;&amp; m.tries &gt;= 10 &amp;&amp; Number.isFinite(m.per_nerve))
+      .map(m =&gt; ({ c: 9, k: `${k.kind}: ${m.method}`, n: m.tries, p: Math.round(m.per_nerve), s: Math.round(100 * m.ok / m.tries) / 100,
+        b: bandOf(skill[CA.slug(CA.NAMES[9] || "")]) }))).filter(r =&gt; KIND_OK.test(r.k)).slice(0, 60);
     const rows = summary.all.kinds.filter(k =&gt; k.crime_id &amp;&amp; k.count &gt;= 10 &amp;&amp; Number.isFinite(k.per_nerve) &amp;&amp; KIND_OK.test(k.kind))
-      .slice(0, 400).map(k =&gt; ({ c: k.crime_id, k: k.kind, n: k.count, p: Math.round(k.per_nerve),
+      .slice(0, 400 - disp.length).map(k =&gt; ({ c: k.crime_id, k: k.kind, n: k.count, p: Math.round(k.per_nerve),
         s: k.outcomes &amp;&amp; Number.isFinite(k.outcomes.success) ? k.outcomes.success : null,
-        b: bandOf(skill[CA.slug(CA.NAMES[k.crime_id] || "")]) }));
+        b: bandOf(skill[CA.slug(CA.NAMES[k.crime_id] || "")]) })).concat(disp);
     // arson: per job title, how jobs were run against the community recipe and how many failed (counts only), so the
     // recipes that fail for everyone show up
     const recipes = summary.all.kinds.filter(k =&gt; k.crime_id === 13 &amp;&amp; k.check &amp;&amp; KIND_OK.test(k.check.title)).slice(0, 300)
@@ -2375,6 +2387,17 @@ else (async function main() {
     set("shareFires", false); set("firesSent", {});
     try { await commCall("POST", "/v1/fires", { fires: [], clear: true }); } catch (e) { /* tried again if turned on and off again */ }
   }
+  // disposal (2.8.0): each job's methods as the community runs them ("&lt;job&gt;: &lt;method&gt;" rows, 5+ players behind each), at
+  // your skill band where 5 or more of them are in it, for CA.report's method pick
+  function commDisposal() {
+    const n = get("communityNumbers", null), rows = ((n &amp;&amp; n.rows) || []).filter(r =&gt; r.c === 9 &amp;&amp; r.k.includes(": "));
+    if (!commState().token || !rows.length) return null;
+    const band = bandOf(((summary &amp;&amp; summary.all.skill) || {})[CA.slug(CA.NAMES[9] || "")]);
+    return Object.fromEntries(rows.map(r =&gt; {
+      const b = band != null &amp;&amp; r.bands &amp;&amp; r.bands[String(band)];
+      return [r.k, { n: b ? b.n : r.n, p: b ? b.p50 : r.p50, s: r.s50, skill: !!b }];
+    }));
+  }
   // an option's community number: players at your skill where there are enough of them, else everyone's
   function commFor(v) {
     const n = get("communityNumbers", null), r = n &amp;&amp; (n.rows || []).find(x =&gt; x.c === v.crime_id &amp;&amp; x.k === v.kind);
@@ -2399,7 +2422,7 @@ else (async function main() {
     w.append(lab);
     if (commAsk &amp;&amp; !on) {
       const box = $("div", "ca-commask");
-      box.append($("div", "", "Shared with tornbrain.com, per crime option: your tries (rounded down), success rate, $/nerve and skill band; per arson job, how many of your jobs followed the community recipe and how many failed. No logs."),
+      box.append($("div", "", "Shared with tornbrain.com, per crime option (and per disposal job's method): your tries (rounded down), success rate, $/nerve and skill band; per arson job, how many of your jobs followed the community recipe and how many failed. No logs."),
         $("div", "", "And each Arson fire the fire timer watches: the job, the day, the fuel you placed, when you stoked and its burn %, so the timer can say where today's jobs end."),
         $("div", "", "Your key goes there once so it can ask Torn who you are; it keeps a scrambled id and drops the key."),
         $("div", "", "Numbers show once 5 or more players share. Turn this off any time: everything about you is deleted."));
@@ -2594,14 +2617,18 @@ else (async function main() {
       if (m.star) name.title = "A unique outcome can turn up here";
       const cell = (txt, tip) =&gt; { const td = $("td", "", txt); if (tip) td.title = tip; return td; };
       tr.append(name,
-        cell(m.p == null ? "\u2013" : `${Math.round(m.p * 100)}%`, `${word}: ${m.tries ? `${m.ok} of your ${m.tries} worked` : "you haven't tried it"}; the community chart counts as 8 tries`),
+        cell(m.p == null ? "\u2013" : `${Math.round(m.p * 100)}%`, `${word}: ${m.tries ? `${m.ok} of your ${m.tries} worked` : "you haven't tried it"}; ${m.comm &amp;&amp; m.comm.s != null ? `${m.comm.n} players' results (${Math.round(m.comm.s * 100)}% worked) count` : "the community chart counts"} as 8 tries`),
         cell(String(Math.round(m.nerve))),
-        cell(m.ev == null ? "\u2013" : `${m.tries ? "" : "~"}${short(m.ev)}/n`, m.tries ? "chance it works x what the job pays, less the materials you used, over the nerve" : m.guide != null ? "the guide's figure (max skill, materials in): you have not tried it yet" : "chance it works x what the job pays, over the nerve: before materials (you have not tried it, so their cost is unknown)"),
+        cell(m.ev == null ? "\u2013" : `${m.tries ? "" : "~"}${short(m.ev)}/n`, (m.tries ? "chance it works x what the job pays, less the materials you used, over the nerve"
+          : m.comm &amp;&amp; m.comm.p != null ? `what ${m.comm.n} players${m.comm.skill ? " at your skill" : ""} got (materials in): you have not tried it yet`
+          : m.guide != null ? "the guide's figure (max skill, materials in): you have not tried it yet" : "chance it works x what the job pays, over the nerve: before materials (you have not tried it, so their cost is unknown)")
+          + (m.tries &amp;&amp; m.comm &amp;&amp; m.comm.p != null ? `; started from ${m.comm.n} players' ${short(m.comm.p)}/n` : "")),
         cell(m.tries ? String(m.crits) : "\u2013", "critical fails: jail or hospital"));
       t.append(tr);
     }
     box.append(t, $("div", "ca-muted", (v.pay ? `This job pays you ~${short(v.pay)} whichever way. ` : "") +
-      "Cheaper methods can beat surer ones per nerve. Colours: the community chart, updated by your own results."));
+      "Cheaper methods can beat surer ones per nerve. " + (v.methods.some(m =&gt; m.comm) ? "Colours and figures: what 5+ community players got with each method (else the 2024 chart and the guide), updated by your own results."
+        : "Colours: the community chart, updated by your own results.")));
     return box;
   }
 
@@ -4044,6 +4071,7 @@ else (async function main() {
         <tr><th scope="row">What's shared</th><td>Per crime option: your tries (rounded down), success rate, $/nerve and skill band. Per arson job: how many of your jobs followed the community recipe, ran another way, or failed (counts only). No logs, no times. Once your whole history has loaded, at most daily.</td></tr>
         <tr><th scope="row">Your fires (2.7)</th><td>Each Arson fire the fire timer watches, once your logs show it: the job, the day, the fuel you placed, when you stoked and its burn % second by second. No logs, no player id. They're kept 120 days. Back come today's fires and the last 120 days' fires of each job, so the timer can say where a fire ends. Turn off <b>Share my Arson fires too</b> and yours are deleted; if you joined before 2.7 you're asked once first.</td></tr>
         <tr><th scope="row">Your key</th><td>Sent once to <code>api.tornbrain.com</code>, which asks Torn whose it is, keeps a scrambled id so you count once, and drops the key.</td></tr>
+        <tr><th scope="row">Disposal methods (2.8)</th><td>Per disposal job and method you've tried 10 or more times: tries (rounded down), success rate and $/nerve, the same as any crime option.</td></tr>
         <tr><th scope="row">What you see</th><td>A number only when 5 or more players are behind it (for fires: 5 or more players' fires of that job with that fuel).</td></tr>
         <tr><th scope="row">Leaving</th><td>Untick it: everything about you there is deleted.</td></tr>
       </table>
